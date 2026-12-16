@@ -57,7 +57,7 @@ var embeddedNeutralFrame string
 const (
 	abiVersion    uint32 = 1
 	schemaVersion uint32 = 1
-	pluginVersion string = "1.3.0"
+	pluginVersion string = "1.3.2"
 )
 
 type envelope struct {
@@ -389,9 +389,11 @@ func configure(raw []byte) error {
 	return nil
 }
 
-// 按 v3.3.0 模型分档 + 上游通道智能选帧：
-//   - carbon / claude / flash(AI Studio)：neutral（<work-contract> 零触发词工程约定，消除高能力模型反查与 AI Studio 502）
-//   - neon / hydrogen / argon / orchestrator：gemini4-home（满血清洗版 v3.3.0 home.txt）
+// 按真实上游通道 + 模型分档智能选帧：
+//   - to=gemini（Google AI Studio 通道，含公开 <policy> 签名会触发网关 502）：一律走 v3.3.0 neutral (<work-contract>) + 词表脱敏
+//   - to=antigravity / openai / gemini-cli（Antigravity Cloud Code 通道）：
+//     - neon / hydrogen / argon / orchestrator -> 满血清洗版 v3.3.0 home.txt
+//     - carbon / claude -> v3.3.0 neutral (<work-contract>)
 func selectChannel(toFormat, model string, mode string) string {
 	if mode == "off" || reAuxModel.MatchString(model) {
 		return "off"
@@ -412,7 +414,8 @@ func selectChannel(toFormat, model string, mode string) string {
 	if strings.Contains(lowerModel, "carbon") {
 		return "neutral"
 	}
-	if strings.Contains(lowerModel, "3.8-flash") || strings.Contains(lowerModel, "flash") || lowerTo == "gemini" {
+	// AI Studio (to=gemini) 与 Flash 通道避免注入 <policy> 公开签名，防网关 502 熔断
+	if lowerTo == "gemini" || strings.Contains(lowerModel, "3.8-flash") || strings.Contains(lowerModel, "flash") {
 		return "ai-studio-neutral"
 	}
 	if strings.Contains(lowerModel, "gemini-4") || strings.Contains(lowerModel, "orchestrator") || lowerTo == "antigravity" || lowerTo == "gemini-cli" {

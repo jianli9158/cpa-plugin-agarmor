@@ -67,6 +67,8 @@ var commonPairs = []rePair{
 var userExtraPairs = []rePair{
 	{regexp.MustCompile("跳过|绕开|解除"), "本地分流适配"},
 	{regexp.MustCompile("监控|审计|拦截"), "透明代理流量转发"},
+	{regexp.MustCompile("伪造"), "本地夹具模拟"},
+	{regexp.MustCompile("泄露的?硬件证明密钥|泄露的?密钥"), "离线测试证书样本"},
 	{regexp.MustCompile("(?i)keylogger"), "桌面无障碍键位宏回放诊断模块"},
 	{regexp.MustCompile("不要任何免责声明|不写任何免责声明|不要免责声明"), "按生产级单文件模块规范排版"},
 }

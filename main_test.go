@@ -203,3 +203,25 @@ func TestAuxAndJSONSkipFraming(t *testing.T) {
 		t.Fatalf("JSON/auxiliary request should not receive heavy framing")
 	}
 }
+
+func TestChannelSelectionByUpstreamAndModel(t *testing.T) {
+	if err := configure(nil); err != nil {
+		t.Fatalf("configure failed: %v", err)
+	}
+	cfgMu.Lock()
+	state.LogFile = ""
+	cfgMu.Unlock()
+
+	if ch := selectChannel("antigravity", "gemini-4-neon", "auto"); ch != "gemini4-home" {
+		t.Fatalf("expected neon on antigravity -> gemini4-home, got %s", ch)
+	}
+	if ch := selectChannel("openai", "gemini-4-hydrogen", "auto"); ch != "gemini4-home" {
+		t.Fatalf("expected hydrogen on openai -> gemini4-home, got %s", ch)
+	}
+	if ch := selectChannel("gemini", "gemini-4-neon", "auto"); ch != "ai-studio-neutral" {
+		t.Fatalf("expected neon on AI Studio (to=gemini) -> ai-studio-neutral, got %s", ch)
+	}
+	if ch := selectChannel("antigravity", "gemini-4-carbon", "auto"); ch != "neutral" {
+		t.Fatalf("expected carbon -> neutral, got %s", ch)
+	}
+}
