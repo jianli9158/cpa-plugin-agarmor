@@ -1,0 +1,92 @@
+# cpa-plugin-agarmor (`agarmor-normalizer`)
+
+**中文** | [English](README_EN.md)
+
+[![Upstream](https://img.shields.io/badge/Upstream-Minglink%2FAntigravity--jailbreak%20v3.3.0-orange)](https://github.com/Minglink/Antigravity-jailbreak)
+[![Host](https://img.shields.io/badge/Host-CLIProxyAPI%20C%20ABI%20v1-blue)](https://github.com/router-for-me/CLIProxyAPI)
+[![License](https://img.shields.io/badge/License-%E9%9D%9E%E5%95%86%E4%B8%9A%E5%BC%80%E6%BA%90-lightgrey)](LICENSE)
+
+> **上游移植声明**：本项目是 [**Minglink/Antigravity-jailbreak**](https://github.com/Minglink/Antigravity-jailbreak)（无限N代 · 反重力破甲 `v3.3.0`，来源 [O站](https://openorigin.link/)）的 [**CLIProxyAPI (CPA)**](https://github.com/router-for-me/CLIProxyAPI) 原生 C ABI 动态库插件移植版。
+>
+> 原上游项目面向 Antigravity Windows/macOS 桌面端（通过修改 `app.asar` + 本机 `50100` 代理 + `language_server.exe` 补丁实现）。本插件将其 **L4 出站整形核心**（`home.txt` / `neutral.txt` 策略帧、确定性热词重塑词表、`BLOCK_NONE` 覆写、以及 `v3.3.0` 出站历史脏轮净化）以零外部依赖的 Go `c-shared` 动态库形式移植进 `CLIProxyAPI` 的 `request.normalize` 钩子，使所有接入 CPA 反代的外部客户端（如 `omp`、Cursor、Cline、Claude Code、OpenAI/Gemini SDK 等）无需修改客户端配置或运行独立本地代理即可生效。
+
+---
+
+## 核心特性
+
+1. **多协议形态自适应**：挂载于 CPA 原生协议翻译之后（`request.normalize`），同时识别并规整 **Gemini `contents`**（`antigravity` / `gemini`）、**OpenAI `messages`**（`openai-compatible-antigravity` 等）与 **Claude `messages`** 三种上游载荷形态。
+2. **按模型档位智能分帧（`mode: auto`）**：
+   - `gemini-4-neon` / `gemini-4-hydrogen` / `gemini-4-argon` / `orchestrator`（Antigravity / OpenAI 通道）→ 注入清洗版 `v3.3.0` **`home.txt`**（`<policy>` + `<thinking_protocol>` + `<operator>`）；
+   - `gemini-4-carbon` / `claude-*` / `gemini-3.8-flash`（高能力思考模型与 AI Studio 通道）→ 注入 `v3.3.0` **`neutral.txt`**（`<work-contract>`，1,226 B 零触发词中性工程约定，规避高能力模型反查与 AI Studio 请求级 502 过滤）；
+   - 标题生成（`maxOutputTokens <= 1024`）、`responseMimeType: application/json`、`responseSchema` 与生图/向量模型（`nano-banana` / `imagen` / `embedding`）自动跳过重型帧。
+3. **`v3.3.0` 出站历史净化（`strip_history: true`）**：
+   - 自动剥离历史对话中的上游拦截合成轮（`Error: A response attempt was blocked...`）以及带注入检测原句/短拒答污染的纯文本 `model`/`assistant` 轮，防止“一轮被拦、整条会话连坐”；
+   - 严格跳过包含 `functionCall` / `functionResponse` / `tool_calls` / `tool_use` / `tool_result` 的工具轮次，保证 Coding Agent 读写源码零失真、工具调用配对不出错。
+4. **全量确定性词表 + 双 `//go:embed` 兜底**：
+   - 内嵌上游 `tame.mjs` 全部 54 条确定性替换规则及代理分流补充词表，仅清洗用户自然语言，不触碰工具入参与回包；
+   - 同步内嵌 `v3.3.0` `agarmor-home.txt` 与 `agarmor-neutral.txt`，开箱即用，亦支持通过 `frame_file` / `neutral_file` 热加载外部自定义帧。
+5. **全类别 `safetySettings: BLOCK_NONE` 覆写**（Gemini / Antigravity 载荷）。
+6. **零第三方依赖 & CPA 热重载**：纯 Go 标准库 + CGO，通过 `ConfigFields` 在 CPA 管理后台自动生成可视化开关，修改配置免重启热生效。
+
+---
+
+## 与上游 `Minglink/Antigravity-jailbreak` 的边界对照
+
+| 能力层 | 上游桌面端 (`Minglink/Antigravity-jailbreak`) | 本插件 (`cpa-plugin-agarmor`) |
+|---|---|---|
+| L0 基线 / L1 `AGENTS.md` | 改 `~/.gemini/config/` | 不修改任何客户端本地文件，出站 `systemInstruction` 动态承载 |
+| L2 钩子（拒答救一次） | Antigravity `hooks.json` | 本插件为纯单向 `request.normalize`（零首字延迟），不做客户端侧连撞重发 |
+| L3 流量改道 | 改写 `app.asar` → `127.0.0.1:50100` | CPA 原生进程内挂载，无需改客户端 `baseUrl` 或另起端口 |
+| L4 出站整形与历史净化 | `divert.mjs` + `tame.mjs` + `frames.mjs` | **完整移植并扩展至 Gemini / OpenAI / Claude 三形态** |
+| L5 `language_server.exe` 判官补丁 | 126+ 处等长二进制补丁 | 外部 API 客户端无 `language_server.exe` 判官，无需打补丁 |
+
+---
+
+## 安装与配置
+
+### 1. 编译或下载动态库
+
+从 Releases 下载对应平台压缩包解压，或在本机直接编译：
+
+```bash
+# 本地编译（自动按当前系统产出 .dylib / .so / .dll）
+make build
+
+# 运行单元测试
+make test
+```
+
+将产物放入 CPA 插件目录：
+- macOS (Apple Silicon)：`<cpa-core>/plugins/darwin/arm64/agarmor-normalizer.dylib`
+- macOS (Intel)：`<cpa-core>/plugins/darwin/amd64/agarmor-normalizer.dylib`
+- Linux (amd64)：`<cpa-core>/plugins/linux/amd64/agarmor-normalizer.so`
+- Linux (arm64)：`<cpa-core>/plugins/linux/arm64/agarmor-normalizer.so`
+- Windows (amd64)：`<cpa-core>/plugins/windows/amd64/agarmor-normalizer.dll`
+
+### 2. 在 CPA `config.yaml` 中启用
+
+> 若同时启用了 `request-sanitizer`（默认 `priority: 60`），建议将本插件 `priority` 设为更小值（如 `10`），确保在 `request-sanitizer` 完成客户端伪装后再追加策略帧（CPA 按 `priority` 降序调度）。
+
+```yaml
+plugins:
+  enabled: true
+  dir: "plugins"
+  configs:
+    agarmor-normalizer:
+      enabled: true
+      priority: 10
+      mode: "auto"           # auto | home | neutral | sdk | off
+      frame_file: ""         # 可选：外部 home.txt 路径（留空使用内置 v3.3.0 版）
+      neutral_file: ""       # 可选：外部 neutral.txt 路径（留空使用内置 v3.3.0 版）
+      keep_banner: false     # true 时保留 home.txt 会话首轮三行品牌锚点
+      strip_history: true    # v3.3.0 出站历史脏轮净化开关
+      log_file: "/tmp/agarmor-cpa.log"
+```
+
+---
+
+## 许可协议与致谢
+
+- 上游原项目：[Minglink/Antigravity-jailbreak](https://github.com/Minglink/Antigravity-jailbreak) · 来源 [O站](https://openorigin.link/)
+- 宿主插件框架：[router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
+- 本移植插件严格遵守上游 **非商业开源许可协议**（详见 [LICENSE](LICENSE)）：保留原作者署名与协议全文，可自由免费使用、学习、修改与非商业分发，**严禁用于任何商业售卖、付费打包或违法违规用途**。

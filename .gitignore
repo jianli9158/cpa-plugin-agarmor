@@ -1,0 +1,9 @@
+dist/
+out/
+*.dylib
+*.so
+*.dll
+*.h
+*.zip
+*.log
+.DS_Store
