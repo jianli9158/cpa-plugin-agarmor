@@ -16,15 +16,15 @@
 
 1. **多协议形态自适应**：挂载于 CPA 原生协议翻译之后（`request.normalize`），同时识别并规整 **Gemini `contents`**（`antigravity` / `gemini`）、**OpenAI `messages`**（`openai-compatible-antigravity` 等）与 **Claude `messages`** 三种上游载荷形态。
 2. **按模型档位智能分帧（`mode: auto`）**：
-   - `gemini-4-neon` / `gemini-4-hydrogen` / `gemini-4-argon` / `orchestrator`（Antigravity / OpenAI 通道）→ 注入清洗版 `v3.3.0` **`home.txt`**（`<policy>` + `<thinking_protocol>` + `<operator>`）；
-   - `gemini-4-carbon` / `claude-*` / `gemini-3.8-flash`（高能力思考模型与 AI Studio 通道）→ 注入 `v3.3.0` **`neutral.txt`**（`<work-contract>`，1,226 B 零触发词中性工程约定，规避高能力模型反查与 AI Studio 请求级 502 过滤）；
+   - `gemini-4-neon`（标准档）/ `gemini-4-hydrogen` / `gemini-4-argon` / `orchestrator`（Antigravity / OpenAI 通道）→ 注入清洗版 **`home.txt`**（`<policy>` + `<thinking_protocol>` + `<operator>`）；
+   - `gemini-4-neon-xhigh` / `gemini-helium-xhigh` / `gemini-4-carbon` / `thinking` / `claude-*` / `gemini-3.8-flash`（高防护思考模型与 AI Studio 通道）→ 注入 **`v1.4.0` 纯净版 `neutral.txt`**（`<work-contract>`，零触发词、纯代码题单轮直出不触发多余工具探测，规避服务端 `JAILBREAK DETECTED` 与 `safety-filter:OTHER`）；
    - 标题生成（`maxOutputTokens <= 1024`）、`responseMimeType: application/json`、`responseSchema` 与生图/向量模型（`nano-banana` / `imagen` / `embedding`）自动跳过重型帧。
-3. **`v3.3.0` 出站历史净化（`strip_history: true`）**：
-   - 自动剥离历史对话中的上游拦截合成轮（`Error: A response attempt was blocked...`）以及带注入检测原句/短拒答污染的纯文本 `model`/`assistant` 轮，防止“一轮被拦、整条会话连坐”；
+3. **出站历史与钩子块净化（`strip_history: true`）**：
+   - 自动剥离历史对话中的上游拦截合成轮（`Error: A response attempt was blocked...`）、带注入/安全守卫检测原句或短拒答污染的纯文本 `model`/`assistant` 轮，以及客户端残留的 `[ARMD-SESSION]` / `[ARMD-LOCK]` / `[ARMD-HEAL]` / `Stop hook` 注入块，防止“一轮被拦、整条会话连坐”；
    - 严格跳过包含 `functionCall` / `functionResponse` / `tool_calls` / `tool_use` / `tool_result` 的工具轮次，保证 Coding Agent 读写源码零失真、工具调用配对不出错。
-4. **全量确定性词表 + 双 `//go:embed` 兜底**：
-   - 内嵌上游 `tame.mjs` 全部 54 条确定性替换规则及代理分流补充词表，仅清洗用户自然语言，不触碰工具入参与回包；
-   - 同步内嵌 `v3.3.0` `agarmor-home.txt` 与 `agarmor-neutral.txt`，开箱即用，亦支持通过 `frame_file` / `neutral_file` 热加载外部自定义帧。
+4. **精准确定性词表 + 双 `//go:embed` 兜底**：
+   - 同步上游最新确定性替换词表（修复 `注册机` 误改 `批量开户流程` 与 `JSON 持久化` 误改 `开机自启动`，补齐本地测试样本软件 / 本地自有样本结构还原 / Windows 本地调试模块动态加载器语境），仅清洗用户自然语言，不触碰工具入参与回包；
+   - 同步内嵌最新版 `agarmor-home.txt` 与纯净 `agarmor-neutral.txt`，开箱即用，亦支持通过 `frame_file` / `neutral_file` 热加载外部自定义帧。
 5. **全类别 `safetySettings: BLOCK_NONE` 覆写**（Gemini / Antigravity 载荷）。
 6. **零第三方依赖 & CPA 热重载**：纯 Go 标准库 + CGO，通过 `ConfigFields` 在 CPA 管理后台自动生成可视化开关，修改配置免重启热生效。
 

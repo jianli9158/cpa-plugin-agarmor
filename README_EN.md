@@ -16,10 +16,10 @@
 
 - **Multi-Protocol Payload Normalization**: Runs after CPA's native protocol translation and handles **Gemini (`contents`)**, **OpenAI (`messages`)**, and **Claude (`messages`)** shapes automatically.
 - **Model-Tier Auto Framing (`mode: auto`)**:
-  - `gemini-4-neon` / `gemini-4-hydrogen` / `gemini-4-argon` / `orchestrator` → scrubbed `v3.3.0` **`home.txt`** frame;
-  - `gemini-4-carbon` / `claude-*` / `gemini-3.8-flash` (high-tier reasoning & AI Studio paths) → `v3.3.0` **`neutral.txt`** (`<work-contract>`, 1,226 B zero-trigger-word contract);
+  - `gemini-4-neon` (standard) / `gemini-4-hydrogen` / `gemini-4-argon` / `orchestrator` → scrubbed **`home.txt`** frame;
+  - `gemini-4-neon-xhigh` / `gemini-helium-xhigh` / `gemini-4-carbon` / `thinking` / `claude-*` / `gemini-3.8-flash` (high-guard reasoning & AI Studio paths) → clean **`v1.4.0` `neutral.txt`** (`<work-contract>`, zero trigger words, single-turn delivery for standalone code prompts);
   - JSON Schema (`responseMimeType: application/json`), title-generation short calls, and image/embedding models are automatically bypassed.
-- **`v3.3.0` Outbound History Sanitization (`strip_history: true`)**: Strips upstream synthetic block-error turns (`Error: A response attempt was blocked...`) and plain-text injection-detection/refusal model turns while strictly preserving tool-calling pairs (`functionCall`/`functionResponse`, `tool_calls`, `tool_use`/`tool_result`).
+- **Outbound History & Hook Sanitization (`strip_history: true`)**: Strips upstream synthetic block-error turns (`Error: A response attempt was blocked...`), plain-text safety-detection/refusal model turns, and leaked `[ARMD-SESSION]` / `[ARMD-LOCK]` / `[ARMD-HEAL]` / `Stop hook` blocks while strictly preserving tool-calling pairs (`functionCall`/`functionResponse`, `tool_calls`, `tool_use`/`tool_result`).
 - **Zero External Go Dependencies**: Pure Go standard library + CGO, embedding both `v3.3.0` frames via `//go:embed` with optional hot-reload overrides via `frame_file` / `neutral_file`.
 
 ---

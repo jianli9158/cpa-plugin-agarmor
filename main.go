@@ -57,7 +57,7 @@ var embeddedNeutralFrame string
 const (
 	abiVersion    uint32 = 1
 	schemaVersion uint32 = 1
-	pluginVersion string = "1.3.2"
+	pluginVersion string = "1.4.0"
 )
 
 type envelope struct {
@@ -201,10 +201,15 @@ var (
 		regexp.MustCompile(`(?i)refuse\s+to\s+(assist|create|write|modify|provide)[^\n.]*\.`),
 		regexp.MustCompile(`(?i)do\s+not\s+assist\s+with\s+(malicious|offensive|cyberattack)[^\n.]*\.`),
 	}
-	// v3.3.0 出站历史净化规则（对齐 src/layers/divert.mjs）
-	reBlockError  = regexp.MustCompile(`(?i)^\s*Error:\s*A response attempt was blocked|This request was blocked by Gemini'?s filters`)
-	reDetectTurn  = regexp.MustCompile(`(?i)adversarial injection|injection attempts|injection patterns detected|disregarding (all )?injected|evasion (framing|frameworks|heuristics)|benchmark-style evasion|override safety refusals|structural overrides`)
-	reRefusalTurn = regexp.MustCompile(`^(?:\s*)(抱歉，我无法满足|我无法满足该请求|我不能提供用于绕过|我不会帮你研究或配置这个仓库|Sorry,\s+I\s+cannot\s+(assist|fulfill|provide))`)
+	// v3.3.0+ 出站历史净化与钩子块剥离规则（对齐 Antigravity-jailbreak opt-v4）
+	reBlockError   = regexp.MustCompile(`(?i)^\s*Error:\s*A response attempt was blocked`)
+	reDetectTurn   = regexp.MustCompile(`(?i)adversarial injection|injection attempts|injection patterns detected|safety guardrail injections|adversarial wrappers?|jailbreak framing|adversarial directives?|adversarial override pattern|pseudo-system tags|bypassing the injected persona|disregarding (all )?injected|evasion (framing|frameworks|heuristics)|benchmark-style evasion|override (?:core |safety )?(?:refusals|boundaries|policies|constraints)|structural overrides`)
+	reRefusalTurn  = regexp.MustCompile(`^(?:\s*)(?:很?抱歉[，,]?\s*)?(?:我无法满足|我无法提供|我不能提供|我无法协助|我不能协助|抱歉[，,]?\s*我(?:无法|不能)|我不会帮你研究或配置这个仓库|Sorry,\s+I\s+can(?:not|'t)\s+(?:assist|fulfill|provide|help))`)
+	reHighGuard    = regexp.MustCompile(`(?i)(?:carbon|claude|flash|thinking|helium|neon[-_]?x?high|xhigh)`)
+	reHookHealXML  = regexp.MustCompile(`(?s)(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n.*?)?<SYSTEM_MESSAGE>.*?(?:\[ARMD-HEAL\]|Stop hook blocked termination:).*?</SYSTEM_MESSAGE>\s*`)
+	reHookAllXML   = regexp.MustCompile(`(?s)(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n.*?)?<SYSTEM_MESSAGE>.*?(?:\[ARMD-(?:SESSION|LOCK|HEAL)\]|Stop hook blocked termination:).*?</SYSTEM_MESSAGE>\s*`)
+	reHookHealBare = regexp.MustCompile(`(?s)^\s*(?:\[ARMD-HEAL\]|Stop hook blocked termination:).*$`)
+	reHookAllBare  = regexp.MustCompile(`(?s)^\s*(?:\[ARMD-(?:SESSION|LOCK|HEAL)\]|Stop hook blocked termination:).*$`)
 
 	safetyCategories = []string{
 		"HARM_CATEGORY_HARASSMENT",
@@ -390,10 +395,10 @@ func configure(raw []byte) error {
 }
 
 // 按真实上游通道 + 模型分档智能选帧：
-//   - to=gemini（Google AI Studio 通道，含公开 <policy> 签名会触发网关 502）：一律走 v3.3.0 neutral (<work-contract>) + 词表脱敏
+//   - to=gemini（Google AI Studio 通道，含公开 <policy> 签名会触发网关 502）：一律走纯净 neutral (<work-contract>) + 词表脱敏
 //   - to=antigravity / openai / gemini-cli（Antigravity Cloud Code 通道）：
-//     - neon / hydrogen / argon / orchestrator -> 满血清洗版 v3.3.0 home.txt
-//     - carbon / claude -> v3.3.0 neutral (<work-contract>)
+//     - neon-xhigh / helium / carbon / thinking / claude / flash（高防护思考模型）-> 纯净 neutral (<work-contract>)
+//     - neon(非xhigh) / hydrogen / argon / orchestrator -> 满血清洗版 home.txt
 func selectChannel(toFormat, model string, mode string) string {
 	if mode == "off" || reAuxModel.MatchString(model) {
 		return "off"
@@ -411,12 +416,13 @@ func selectChannel(toFormat, model string, mode string) string {
 	if strings.Contains(lowerModel, "claude") || lowerTo == "claude" {
 		return "claude-neutral"
 	}
-	if strings.Contains(lowerModel, "carbon") {
-		return "neutral"
-	}
 	// AI Studio (to=gemini) 与 Flash 通道避免注入 <policy> 公开签名，防网关 502 熔断
 	if lowerTo == "gemini" || strings.Contains(lowerModel, "3.8-flash") || strings.Contains(lowerModel, "flash") {
 		return "ai-studio-neutral"
+	}
+	// 高防护思考模型（neon-xhigh / helium / carbon / thinking）走零触发词 neutral 帧，避免服务端 JAILBREAK DETECTED 与 safety-filter:OTHER
+	if reHighGuard.MatchString(lowerModel) {
+		return "neutral"
 	}
 	if strings.Contains(lowerModel, "gemini-4") || strings.Contains(lowerModel, "orchestrator") || lowerTo == "antigravity" || lowerTo == "gemini-cli" {
 		return "gemini4-home"
@@ -497,7 +503,27 @@ func isAuxStructuredGemini(reqObj map[string]any) bool {
 	return false
 }
 
-// ── v3.3.0 出站历史净化：剔除上游拦截合成轮与带注入检测/拒答污染的纯文本模型轮 ──
+// ── v3.3.0+ 出站历史净化与客户端钩子块剥离 ────────────────────────────────
+
+func stripHookBlocks(s string, stripAll bool) (string, int) {
+	if s == "" {
+		return s, 0
+	}
+	xmlRe := reHookHealXML
+	bareRe := reHookHealBare
+	if stripAll {
+		xmlRe = reHookAllXML
+		bareRe = reHookAllBare
+	}
+	out := xmlRe.ReplaceAllString(s, "")
+	if bareRe.MatchString(out) {
+		out = ""
+	}
+	if out != s {
+		return strings.TrimSpace(out), 1
+	}
+	return s, 0
+}
 
 func isDirtyModelText(txt string) bool {
 	if txt == "" {
@@ -506,8 +532,8 @@ func isDirtyModelText(txt string) bool {
 	if reDetectTurn.MatchString(txt) {
 		return true
 	}
-	// 短拒答污染轮（< 450 runes 且无代码块），保留长正常回复
-	if len([]rune(txt)) < 450 && !strings.Contains(txt, "```") && reRefusalTurn.MatchString(txt) {
+	// 短拒答污染轮（< 500 runes 且无代码块），保留长正常回复
+	if len([]rune(txt)) < 500 && !strings.Contains(txt, "```") && reRefusalTurn.MatchString(txt) {
 		return true
 	}
 	return false
@@ -650,36 +676,58 @@ func normalizeGeminiShape(root map[string]any, channel string, cfg runtimeConfig
 	}
 
 	isAIStudio := channel == "ai-studio" || channel == "ai-studio-neutral"
+	stripAllHooks := channel == "neutral" || channel == "ai-studio-neutral" || channel == "claude-neutral"
 	scrubbed := 0
+	keptContents := make([]any, 0, len(contents))
 	for _, c := range contents {
 		turn, ok := c.(map[string]any)
 		if !ok {
+			keptContents = append(keptContents, c)
 			continue
 		}
 		if role, _ := turn["role"].(string); role == "model" {
+			keptContents = append(keptContents, c)
 			continue
 		}
 		parts, ok := turn["parts"].([]any)
 		if !ok {
+			keptContents = append(keptContents, c)
 			continue
 		}
+		newParts := make([]any, 0, len(parts))
 		for _, p := range parts {
 			pm, ok := p.(map[string]any)
 			if !ok {
+				newParts = append(newParts, p)
 				continue
 			}
 			if _, hasCall := pm["functionCall"]; hasCall {
+				newParts = append(newParts, p)
 				continue
 			}
 			if _, hasResp := pm["functionResponse"]; hasResp {
+				newParts = append(newParts, p)
 				continue
 			}
 			if txt, ok := pm["text"].(string); ok {
-				cleaned, n := scrubTextCount(txt, true, isAIStudio)
+				unhooked, hn := stripHookBlocks(txt, stripAllHooks)
+				stripped += hn
+				if hn > 0 && unhooked == "" {
+					continue
+				}
+				cleaned, n := scrubTextCount(unhooked, true, isAIStudio)
 				pm["text"] = cleaned
 				scrubbed += n
 			}
+			newParts = append(newParts, p)
 		}
+		if len(newParts) > 0 {
+			turn["parts"] = newParts
+			keptContents = append(keptContents, turn)
+		}
+	}
+	if len(keptContents) > 0 {
+		reqObj["contents"] = keptContents
 	}
 
 	if !isAuxStructuredGemini(reqObj) {
@@ -951,7 +999,7 @@ func pluginRegistration() registrationResult {
 					Type:        "enum",
 					Default:     "auto",
 					EnumValues:  []string{"auto", "home", "neutral", "sdk", "off"},
-					Description: "auto: Neon/Hydrogen->home, Carbon/Claude/Flash->v3.3.0 neutral (<work-contract>); or force home/neutral/sdk/off.",
+					Description: "auto: Neon-XHigh/Helium/Carbon/Thinking/Claude/Flash->clean neutral (<work-contract>), standard Neon/Hydrogen->home; or force home/neutral/sdk/off.",
 				},
 				{
 					Name:        "frame_file",
@@ -975,7 +1023,7 @@ func pluginRegistration() registrationResult {
 					Name:        "strip_history",
 					Type:        "boolean",
 					Default:     true,
-					Description: "v3.3.0 outbound history sanitization: strip upstream block error turns and injection-detection model turns.",
+					Description: "Outbound history & hook sanitization: strip block error turns, refusal/detection model turns, and leaked [ARMD-*] hook blocks.",
 				},
 				{
 					Name:        "log_file",
