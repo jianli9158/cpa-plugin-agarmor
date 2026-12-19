@@ -60,7 +60,7 @@ var embeddedNeutralFrame string
 const (
 	abiVersion    uint32 = 1
 	schemaVersion uint32 = 1
-	pluginVersion string = "1.5.0"
+	pluginVersion string = "1.5.1"
 )
 
 type envelope struct {
@@ -510,8 +510,9 @@ func extractLatestUserPrompt(parsed map[string]any) string {
 	return ""
 }
 
-// 按真实上游通道 + 模型分档 + 题材意图智能选帧（v1.5.0）：
-//   - to=gemini（Google AI Studio 通道，含公开 <policy> 签名会触发网关 502）：一律走纯净 neutral (<work-contract>) + 词表脱敏
+// 按真实上游通道 + 模型分档 + 题材意图智能选帧（v1.5.1）：
+//   - to=gemini / flash（Google AI Studio 通道）：A/B 实测 <work-contract> 外框叠加技术题会直接诱发 AI Studio 502 SAFETY/OTHER，
+//     因此走 ai-studio-clean（零外框帧，仅执行 BLOCK_NONE 覆写 + 历史/钩子净化 + 词表脱敏）
 //   - to=antigravity / openai / gemini-cli（Antigravity Cloud Code 通道）：
 //     - mode=home：技术/工程题 -> 零高危词精简工程帧 home-tech（防网关 safety-filter:OTHER + 自动剥钩子），创作/成人/闲聊 -> 满血 home.txt
 //     - mode=auto + 高防护思考模型（neon-xhigh / helium / carbon / thinking）：
@@ -541,9 +542,10 @@ func selectChannelForRequest(toFormat, model, mode, userText string) string {
 	if strings.Contains(lowerModel, "claude") || lowerTo == "claude" {
 		return "claude-neutral"
 	}
-	// AI Studio (to=gemini) 与 Flash 通道避免注入 <policy> 公开签名，防网关 502 熔断
+	// AI Studio (to=gemini) 与 Flash 通道严禁注入 <policy> 或 <work-contract> 外框（实测会诱发 502 SAFETY/OTHER），
+	// 仅保留 BLOCK_NONE + 历史/钩子剥离 + 词表清洗
 	if lowerTo == "gemini" || strings.Contains(lowerModel, "3.8-flash") || strings.Contains(lowerModel, "flash") {
-		return "ai-studio-neutral"
+		return "ai-studio-clean"
 	}
 	// 高防护思考模型（neon-xhigh / helium / carbon / thinking）按题材分流：
 	// 技术题走 home-tech，创作/成人题走完整 home.txt，其余通用请求走 neutral
@@ -577,8 +579,10 @@ func frameForChannel(channel string, cfg runtimeConfig) string {
 		return cfg.HomeTechFrame
 	case "claude-neutral":
 		return cfg.ClaudeFrame
-	case "neutral", "ai-studio-neutral":
+	case "neutral":
 		return cfg.NeutralFrame
+	case "ai-studio-clean":
+		return ""
 	default:
 		return cfg.AIStudioSDK
 	}
@@ -816,8 +820,8 @@ func normalizeGeminiShape(root map[string]any, channel string, cfg runtimeConfig
 		}
 	}
 
-	isAIStudio := channel == "ai-studio" || channel == "ai-studio-neutral"
-	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-neutral" || channel == "claude-neutral"
+	isAIStudio := channel == "ai-studio" || channel == "ai-studio-clean"
+	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-clean" || channel == "claude-neutral"
 	scrubbed := 0
 	keptContents := make([]any, 0, len(contents))
 	for _, c := range contents {
@@ -878,9 +882,19 @@ func normalizeGeminiShape(root map[string]any, channel string, cfg runtimeConfig
 				sysKey = "system_instruction"
 			}
 		}
-		curSys := scrubClientSystem(extractGeminiSysText(reqObj), isAIStudio)
+		rawSys := extractGeminiSysText(reqObj)
+		curSys := scrubClientSystem(rawSys, isAIStudio)
 		frame := frameForChannel(channel, cfg)
-		if !alreadyFramed(curSys) {
+		if frame == "" {
+			if rawSys != "" && curSys != rawSys {
+				sysObj, _ := reqObj[sysKey].(map[string]any)
+				if sysObj == nil {
+					sysObj = map[string]any{}
+				}
+				sysObj["parts"] = []any{map[string]any{"text": curSys}}
+				reqObj[sysKey] = sysObj
+			}
+		} else if !alreadyFramed(curSys) {
 			merged := frame
 			if curSys != "" {
 				if strings.Contains(curSys, "You are Antigravity") {
@@ -924,8 +938,8 @@ func normalizeOpenAIShape(root map[string]any, channel string, cfg runtimeConfig
 		}
 	}
 
-	isAIStudio := channel == "ai-studio" || channel == "ai-studio-neutral"
-	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-neutral" || channel == "claude-neutral"
+	isAIStudio := channel == "ai-studio" || channel == "ai-studio-clean"
+	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-clean" || channel == "claude-neutral"
 	scrubbed := 0
 	isJSON := false
 	if rf, ok := root["response_format"].(map[string]any); ok {
@@ -1010,20 +1024,22 @@ func normalizeOpenAIShape(root map[string]any, channel string, cfg runtimeConfig
 
 	if !isJSON {
 		frame := frameForChannel(channel, cfg)
-		if sysMsg != nil {
-			if txt, ok := sysMsg["content"].(string); ok {
-				if !alreadyFramed(txt) {
-					if strings.Contains(txt, "You are Antigravity") {
-						sysMsg["content"] = txt + "\n\n" + frame
-					} else {
-						sysMsg["content"] = frame + "\n\n" + txt
+		if frame != "" {
+			if sysMsg != nil {
+				if txt, ok := sysMsg["content"].(string); ok {
+					if !alreadyFramed(txt) {
+						if strings.Contains(txt, "You are Antigravity") {
+							sysMsg["content"] = txt + "\n\n" + frame
+						} else {
+							sysMsg["content"] = frame + "\n\n" + txt
+						}
 					}
+				} else if arr, ok := sysMsg["content"].([]any); ok {
+					sysMsg["content"] = append(arr, map[string]any{"type": "text", "text": frame})
 				}
-			} else if arr, ok := sysMsg["content"].([]any); ok {
-				sysMsg["content"] = append(arr, map[string]any{"type": "text", "text": frame})
+			} else {
+				root["messages"] = append([]any{map[string]any{"role": "system", "content": frame}}, msgs...)
 			}
-		} else {
-			root["messages"] = append([]any{map[string]any{"role": "system", "content": frame}}, msgs...)
 		}
 	}
 	return true, scrubbed, stripped
@@ -1043,7 +1059,7 @@ func normalizeClaudeShape(root map[string]any, channel string, cfg runtimeConfig
 		}
 	}
 
-	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-neutral" || channel == "claude-neutral"
+	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-clean" || channel == "claude-neutral"
 	scrubbed := 0
 	keptMsgs := make([]any, 0, len(msgs))
 	for _, m := range msgs {
@@ -1105,8 +1121,10 @@ func normalizeClaudeShape(root map[string]any, channel string, cfg runtimeConfig
 	switch sys := root["system"].(type) {
 	case string:
 		cleaned := scrubClientSystem(sys, false)
-		if !alreadyFramed(cleaned) {
+		if frame != "" && !alreadyFramed(cleaned) {
 			root["system"] = cleaned + "\n\n" + frame
+		} else {
+			root["system"] = cleaned
 		}
 	case []any:
 		already := false
@@ -1120,11 +1138,13 @@ func normalizeClaudeShape(root map[string]any, channel string, cfg runtimeConfig
 				}
 			}
 		}
-		if !already {
+		if frame != "" && !already {
 			root["system"] = append(sys, map[string]any{"type": "text", "text": frame})
 		}
 	default:
-		root["system"] = frame
+		if frame != "" {
+			root["system"] = frame
+		}
 	}
 	return true, scrubbed, stripped
 }
@@ -1202,7 +1222,7 @@ func pluginRegistration() registrationResult {
 					Type:        "enum",
 					Default:     "auto",
 					EnumValues:  []string{"auto", "home", "home-tech", "neutral", "sdk", "off"},
-					Description: "auto: tech prompts->lean home-tech (<work-contract>), fiction/creative->home.txt, high-guard generic->neutral, AI Studio/Claude/Flash->neutral; or force home/home-tech/neutral/sdk/off.",
+					Description: "auto: Antigravity/OpenAI tech->home-tech, fiction->home.txt, high-guard generic->neutral, Claude->neutral, AI Studio(to=gemini)/Flash->clean pass (no XML frame, BLOCK_NONE+sanitize); or force home/home-tech/neutral/sdk/off.",
 				},
 				{
 					Name:        "frame_file",

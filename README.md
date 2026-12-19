@@ -15,10 +15,10 @@
 ## 核心特性
 
 1. **多协议形态自适应**：挂载于 CPA 原生协议翻译之后（`request.normalize`），同时识别并规整 **Gemini `contents`**（`antigravity` / `gemini`）、**OpenAI `messages`**（`openai-compatible-antigravity` 等）与 **Claude `messages`** 三种上游载荷形态。
-2. **按模型档位与题材智能分帧（`mode: auto` / `mode: home`，`v1.5.0`）**：
+2. **按模型档位与题材智能分帧（`mode: auto` / `mode: home`，`v1.5.1`）**：
    - **技术/工程/代码题**（Antigravity / OpenAI 通道，含 `gemini-4-neon-xhigh` / `helium` / `carbon` / `thinking` 与标准 `gemini-4`）→ 自动切入零反审查词的精简工程帧 **`agarmor-home-tech.txt`**（`<work-contract>` +「无限N代」工程师身份，剥离高危成人/攻防词表与反审查话术，规避网关 `safety-filter:OTHER` 与思考链膨胀，且同步剥除重复的 `[ARMD-SESSION]/[ARMD-LOCK]` 钩子块）；
    - **创作/成人向/小说题** → 自动走完整版 **`agarmor-home.txt`**（`<policy>` + `<thinking_protocol>` + `<operator>`），不因高防模型降档而阉割文学笔力与尺度；
-   - **AI Studio（`to=gemini`）/ `claude-*` / `flash` 通道及高防模型通用短问** → 走纯净 **`agarmor-neutral.txt`**（`<work-contract>`，规避 AI Studio 502 与服务端检测）；
+   - **AI Studio（`to=gemini`）/ `flash` 通道** → 走 **`ai-studio-clean` 零外框净通道**（不注入 `<policy>` 或 `<work-contract>` 以彻底避免 AI Studio 502 `SAFETY/OTHER` 误杀，保留全类别 `BLOCK_NONE` + 历史/钩子剥离 + 词表清洗）；`claude-*` 与高防模型通用短问走纯净 **`agarmor-neutral.txt`**；
    - 标题生成（`maxOutputTokens <= 1024`）、`responseMimeType: application/json`、`responseSchema` 与生图/向量模型（`nano-banana` / `imagen` / `embedding`）自动跳过重型帧。
 3. **三形态出站历史与钩子块净化（`strip_history: true`）**：
    - 在 **Gemini / OpenAI / Claude** 三形态下统一剥离历史对话中的上游拦截合成轮（`Error: A response attempt was blocked...`）、带注入/安全守卫检测原句或短拒答污染的纯文本 `model`/`assistant` 轮，以及客户端残留的 `[ARMD-SESSION]` / `[ARMD-LOCK]` / `[ARMD-HEAL]` / `Stop hook` 注入块，防止“一轮被拦、整条会话连坐”；

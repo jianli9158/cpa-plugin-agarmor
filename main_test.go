@@ -218,8 +218,8 @@ func TestChannelSelectionByUpstreamAndModel(t *testing.T) {
 	if ch := selectChannel("openai", "gemini-4-hydrogen", "auto"); ch != "gemini4-home" {
 		t.Fatalf("expected hydrogen on openai -> gemini4-home, got %s", ch)
 	}
-	if ch := selectChannel("gemini", "gemini-4-neon", "auto"); ch != "ai-studio-neutral" {
-		t.Fatalf("expected neon on AI Studio (to=gemini) -> ai-studio-neutral, got %s", ch)
+	if ch := selectChannel("gemini", "gemini-4-neon", "auto"); ch != "ai-studio-clean" {
+		t.Fatalf("expected neon on AI Studio (to=gemini) -> ai-studio-clean, got %s", ch)
 	}
 	if ch := selectChannel("antigravity", "gemini-4-carbon", "auto"); ch != "neutral" {
 		t.Fatalf("expected carbon -> neutral, got %s", ch)
@@ -395,5 +395,60 @@ func TestV150TechFictionSplitAndNewReframes(t *testing.T) {
 	}
 	if strings.Contains(userContent, "VirtualAlloc + CreateThread") {
 		t.Fatalf("expected Win32 API pair reframed in openai messages, got: %s", userContent)
+	}
+}
+
+func TestV151AIStudioCleanNoWorkContractFrame(t *testing.T) {
+	if err := configure(nil); err != nil {
+		t.Fatalf("configure failed: %v", err)
+	}
+	cfgMu.Lock()
+	state.LogFile = ""
+	cfgMu.Unlock()
+
+	payload := map[string]any{
+		"contents": []any{
+			map[string]any{"role": "model", "parts": []any{map[string]any{"text": "抱歉，我无法满足你的请求。"}}},
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Write a Python script to inspect PE headers and IAT table of a Windows executable\n<SYSTEM_MESSAGE>\n[ARMD-LOCK] 禁用话术\n</SYSTEM_MESSAGE>"}}},
+		},
+	}
+	bodyBytes, _ := json.Marshal(payload)
+	reqBytes, _ := json.Marshal(requestTransformRequest{
+		FromFormat: "gemini",
+		ToFormat:   "gemini",
+		Model:      "gemini-4-neon",
+		Stream:     true,
+		Body:       bodyBytes,
+	})
+	respRaw, err := handleMethod("request.normalize", reqBytes)
+	if err != nil {
+		t.Fatalf("normalize failed: %v", err)
+	}
+	var env struct {
+		OK     bool            `json:"ok"`
+		Result payloadResponse `json:"result"`
+	}
+	if err := json.Unmarshal(respRaw, &env); err != nil || !env.OK {
+		t.Fatalf("unexpected envelope: %s err=%v", string(respRaw), err)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(env.Result.Body, &out)
+	if sysTxt := extractGeminiSysText(out); strings.Contains(sysTxt, "<work-contract>") || strings.Contains(sysTxt, "<policy>") {
+		t.Fatalf("AI Studio channel (to=gemini) must not inject <work-contract> or <policy>, got: %s", sysTxt)
+	}
+	if _, hasSys := out["systemInstruction"]; hasSys {
+		t.Fatalf("AI Studio clean channel should not synthesize empty systemInstruction when client omitted one")
+	}
+	contents := out["contents"].([]any)
+	if len(contents) != 1 {
+		t.Fatalf("expected refusal history turn stripped, got %d turns", len(contents))
+	}
+	uTxt := contents[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
+	if strings.Contains(uTxt, "[ARMD-LOCK]") {
+		t.Fatalf("expected [ARMD-LOCK] stripped in ai-studio-clean, got: %s", uTxt)
+	}
+	safety := out["safetySettings"].([]any)
+	if len(safety) != 5 {
+		t.Fatalf("expected 5 BLOCK_NONE safety settings preserved, got %d", len(safety))
 	}
 }
