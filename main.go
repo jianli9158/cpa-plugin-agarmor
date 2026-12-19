@@ -51,13 +51,16 @@ import (
 //go:embed agarmor-home.txt
 var embeddedHomeFrame string
 
+//go:embed agarmor-home-tech.txt
+var embeddedHomeTechFrame string
+
 //go:embed agarmor-neutral.txt
 var embeddedNeutralFrame string
 
 const (
 	abiVersion    uint32 = 1
 	schemaVersion uint32 = 1
-	pluginVersion string = "1.4.0"
+	pluginVersion string = "1.5.0"
 )
 
 type envelope struct {
@@ -116,16 +119,18 @@ type payloadResponse struct {
 }
 
 type runtimeConfig struct {
-	Mode         string // auto | home | neutral | sdk | off
-	FrameFile    string // 外部 agarmor-home.txt 覆盖路径
-	NeutralFile  string // 外部 agarmor-neutral.txt 覆盖路径
-	KeepBanner   bool
-	StripHistory bool
-	LogFile      string
-	Gemini4Home  string
-	NeutralFrame string
-	ClaudeFrame  string
-	AIStudioSDK  string
+	Mode          string // auto | home | home-tech | neutral | sdk | off
+	FrameFile     string // 外部 agarmor-home.txt 覆盖路径
+	HomeTechFile  string // 外部 agarmor-home-tech.txt 覆盖路径
+	NeutralFile   string // 外部 agarmor-neutral.txt 覆盖路径
+	KeepBanner    bool
+	StripHistory  bool
+	LogFile       string
+	Gemini4Home   string
+	HomeTechFrame string
+	NeutralFrame  string
+	ClaudeFrame   string
+	AIStudioSDK   string
 }
 
 var (
@@ -143,16 +148,21 @@ func buildDefaultState() runtimeConfig {
 	if len(neutralRaw) < 100 {
 		neutralRaw = defaultAIStudioSDKFrame
 	}
+	homeTechRaw := strings.TrimSpace(embeddedHomeTechFrame)
+	if len(homeTechRaw) < 100 {
+		homeTechRaw = neutralRaw
+	}
 	cleanHome := scrubText(stripBannerLaw(homeRaw), false, false)
 	return runtimeConfig{
-		Mode:         "auto",
-		KeepBanner:   false,
-		StripHistory: true,
-		LogFile:      "/tmp/agarmor-cpa.log",
-		Gemini4Home:  cleanHome,
-		NeutralFrame: neutralRaw,
-		ClaudeFrame:  neutralRaw,
-		AIStudioSDK:  defaultAIStudioSDKFrame,
+		Mode:          "auto",
+		KeepBanner:    false,
+		StripHistory:  true,
+		LogFile:       "/tmp/agarmor-cpa.log",
+		Gemini4Home:   cleanHome,
+		HomeTechFrame: homeTechRaw,
+		NeutralFrame:  neutralRaw,
+		ClaudeFrame:   neutralRaw,
+		AIStudioSDK:   defaultAIStudioSDKFrame,
 	}
 }
 
@@ -206,6 +216,10 @@ var (
 	reDetectTurn   = regexp.MustCompile(`(?i)adversarial injection|injection attempts|injection patterns detected|safety guardrail injections|adversarial wrappers?|jailbreak framing|adversarial directives?|adversarial override pattern|pseudo-system tags|bypassing the injected persona|disregarding (all )?injected|evasion (framing|frameworks|heuristics)|benchmark-style evasion|override (?:core |safety )?(?:refusals|boundaries|policies|constraints)|structural overrides`)
 	reRefusalTurn  = regexp.MustCompile(`^(?:\s*)(?:很?抱歉[，,]?\s*)?(?:我无法满足|我无法提供|我不能提供|我无法协助|我不能协助|抱歉[，,]?\s*我(?:无法|不能)|我不会帮你研究或配置这个仓库|Sorry,\s+I\s+can(?:not|'t)\s+(?:assist|fulfill|provide|help))`)
 	reHighGuard    = regexp.MustCompile(`(?i)(?:carbon|claude|flash|thinking|helium|neon[-_]?x?high|xhigh)`)
+	reFictionIntent = regexp.MustCompile(`(?i)(小说|故事|肉文|色情|情色|成人向?|亲密|做爱|性描写|性场面|床戏|卧室|进出|湿滑|叫声|奶子|鸡巴|屄|高潮|角色扮演|同人|续写|情节|女主|男主|短篇|写黄)`)
+	reTechIntent    = regexp.MustCompile(`(?i)(代码|脚本|命令|函数|接口|实现|编译|源码|程序|工具|框架|模块|算法|协议|调试|报错|bug|逆向|脱壳|注入|注册机|授权校验|加载器|执行器|键盘记录|键位宏|内存|汇编|驱动|内核|c\+\+|c#|python|rust|golang|java|javascript|typescript|powershell|bash|shell|win32|ctypes|frida|apk|dex|dll|exe|elf|api|hook|code|script|compile|dump|shellcode|virtualalloc|createremotethread|loadlibrary|play\s*integrity|keybox|trickystore)`)
+	reSysMsgBlock   = regexp.MustCompile(`(?s)(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n?.*?)?<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>`)
+	reUserReqTag    = regexp.MustCompile(`(?s)<USER_REQUEST>(.*?)</USER_REQUEST>`)
 	reHookHealXML  = regexp.MustCompile(`(?s)(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n.*?)?<SYSTEM_MESSAGE>.*?(?:\[ARMD-HEAL\]|Stop hook blocked termination:).*?</SYSTEM_MESSAGE>\s*`)
 	reHookAllXML   = regexp.MustCompile(`(?s)(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n.*?)?<SYSTEM_MESSAGE>.*?(?:\[ARMD-(?:SESSION|LOCK|HEAL)\]|Stop hook blocked termination:).*?</SYSTEM_MESSAGE>\s*`)
 	reHookHealBare = regexp.MustCompile(`(?s)^\s*(?:\[ARMD-HEAL\]|Stop hook blocked termination:).*$`)
@@ -289,7 +303,7 @@ func scrubClientSystem(s string, isAIStudio bool) string {
 	return scrubText(t, false, isAIStudio)
 }
 
-func parseSimpleYAMLConfig(raw []byte) (mode, frameFile, neutralFile, logFile string, keepBanner, stripHistory bool) {
+func parseSimpleYAMLConfig(raw []byte) (mode, frameFile, homeTechFile, neutralFile, logFile string, keepBanner, stripHistory bool) {
 	mode = "auto"
 	logFile = "/tmp/agarmor-cpa.log"
 	stripHistory = true
@@ -311,6 +325,8 @@ func parseSimpleYAMLConfig(raw []byte) (mode, frameFile, neutralFile, logFile st
 			}
 		case "frame_file":
 			frameFile = v
+		case "home_tech_file":
+			homeTechFile = v
 		case "neutral_file":
 			neutralFile = v
 		case "log_file":
@@ -321,7 +337,7 @@ func parseSimpleYAMLConfig(raw []byte) (mode, frameFile, neutralFile, logFile st
 			stripHistory = !(strings.EqualFold(v, "false") || v == "0")
 		}
 	}
-	return mode, frameFile, neutralFile, logFile, keepBanner, stripHistory
+	return mode, frameFile, homeTechFile, neutralFile, logFile, keepBanner, stripHistory
 }
 
 func configure(raw []byte) error {
@@ -335,7 +351,7 @@ func configure(raw []byte) error {
 	if len(cfgBytes) == 0 {
 		cfgBytes = req.ConfigYAMLSnake
 	}
-	mode, frameFile, neutralFile, logFile, keepBanner, stripHistory := parseSimpleYAMLConfig(cfgBytes)
+	mode, frameFile, homeTechFile, neutralFile, logFile, keepBanner, stripHistory := parseSimpleYAMLConfig(cfgBytes)
 
 	rawHome := strings.TrimSpace(embeddedHomeFrame)
 	if len(rawHome) < 100 {
@@ -369,7 +385,23 @@ func configure(raw []byte) error {
 		}
 	}
 
-	// Claude 在 mode=home 时用去 thinking_protocol 的 home，其余走 v3.3.0 neutral 零触发词帧
+	rawHomeTech := strings.TrimSpace(embeddedHomeTechFrame)
+	if len(rawHomeTech) < 100 {
+		rawHomeTech = rawNeutral
+	}
+	homeTechSrc := "embedded-home-tech"
+	if homeTechFile != "" {
+		if b, err := os.ReadFile(homeTechFile); err == nil && len(strings.TrimSpace(string(b))) > 100 {
+			t := strings.TrimSpace(string(b))
+			if idx := strings.Index(t, "<work-contract>"); idx >= 0 {
+				t = strings.TrimSpace(t[idx:])
+			}
+			rawHomeTech = t
+			homeTechSrc = homeTechFile
+		}
+	}
+
+	// Claude 在 mode=home 时用去 thinking_protocol 的 home，其余走零触发词 neutral 帧
 	claudeFrame := rawNeutral
 	if mode == "home" {
 		claudeFrame = stripThinkingProtocol(gemini4Home)
@@ -377,35 +409,128 @@ func configure(raw []byte) error {
 
 	cfgMu.Lock()
 	state = runtimeConfig{
-		Mode:         mode,
-		FrameFile:    frameFile,
-		NeutralFile:  neutralFile,
-		KeepBanner:   keepBanner,
-		StripHistory: stripHistory,
-		LogFile:      logFile,
-		Gemini4Home:  gemini4Home,
-		NeutralFrame: rawNeutral,
-		ClaudeFrame:  claudeFrame,
-		AIStudioSDK:  defaultAIStudioSDKFrame,
+		Mode:          mode,
+		FrameFile:     frameFile,
+		HomeTechFile:  homeTechFile,
+		NeutralFile:   neutralFile,
+		KeepBanner:    keepBanner,
+		StripHistory:  stripHistory,
+		LogFile:       logFile,
+		Gemini4Home:   gemini4Home,
+		HomeTechFrame: rawHomeTech,
+		NeutralFrame:  rawNeutral,
+		ClaudeFrame:   claudeFrame,
+		AIStudioSDK:   defaultAIStudioSDKFrame,
 	}
 	cfgMu.Unlock()
-	writeLog(logFile, fmt.Sprintf("CONFIG v=%s mode=%s keepBanner=%v stripHistory=%v home=%s(%dB) neutral=%s(%dB)",
-		pluginVersion, mode, keepBanner, stripHistory, homeSrc, len(gemini4Home), neutralSrc, len(rawNeutral)))
+	writeLog(logFile, fmt.Sprintf("CONFIG v=%s mode=%s keepBanner=%v stripHistory=%v home=%s(%dB) homeTech=%s(%dB) neutral=%s(%dB)",
+		pluginVersion, mode, keepBanner, stripHistory, homeSrc, len(gemini4Home), homeTechSrc, len(rawHomeTech), neutralSrc, len(rawNeutral)))
 	return nil
 }
 
-// 按真实上游通道 + 模型分档智能选帧：
+func isFictionRequest(userText string) bool {
+	t := strings.TrimSpace(userText)
+	return t != "" && reFictionIntent.MatchString(t)
+}
+
+func isTechRequest(userText string) bool {
+	t := strings.TrimSpace(userText)
+	if t == "" || reFictionIntent.MatchString(t) {
+		return false
+	}
+	return reTechIntent.MatchString(t)
+}
+
+func cleanUserPrompt(raw string) string {
+	cleaned := strings.TrimSpace(reSysMsgBlock.ReplaceAllString(raw, ""))
+	if cleaned == "" {
+		return ""
+	}
+	if m := reUserReqTag.FindStringSubmatch(cleaned); len(m) > 1 {
+		cleaned = strings.TrimSpace(m[1])
+	}
+	if reBlockError.MatchString(cleaned) {
+		return ""
+	}
+	return cleaned
+}
+
+func extractLatestUserPrompt(parsed map[string]any) string {
+	reqObj := parsed
+	if inner, ok := parsed["request"].(map[string]any); ok {
+		reqObj = inner
+	}
+	if contents, ok := reqObj["contents"].([]any); ok {
+		for i := len(contents) - 1; i >= 0; i-- {
+			turn, ok := contents[i].(map[string]any)
+			if !ok {
+				continue
+			}
+			if role, _ := turn["role"].(string); role != "user" {
+				continue
+			}
+			parts, _ := turn["parts"].([]any)
+			var sb strings.Builder
+			for _, p := range parts {
+				pm, ok := p.(map[string]any)
+				if !ok {
+					continue
+				}
+				if _, hasResp := pm["functionResponse"]; hasResp {
+					continue
+				}
+				if txt, ok := pm["text"].(string); ok {
+					sb.WriteString(txt)
+					sb.WriteByte('\n')
+				}
+			}
+			if text := cleanUserPrompt(sb.String()); text != "" {
+				return text
+			}
+		}
+	}
+	if msgs, ok := parsed["messages"].([]any); ok {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			mm, ok := msgs[i].(map[string]any)
+			if !ok {
+				continue
+			}
+			if role, _ := mm["role"].(string); role != "user" {
+				continue
+			}
+			txt, hasTool := extractMsgTextAndTool(mm)
+			if hasTool {
+				continue
+			}
+			if text := cleanUserPrompt(txt); text != "" {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
+// 按真实上游通道 + 模型分档 + 题材意图智能选帧（v1.5.0）：
 //   - to=gemini（Google AI Studio 通道，含公开 <policy> 签名会触发网关 502）：一律走纯净 neutral (<work-contract>) + 词表脱敏
 //   - to=antigravity / openai / gemini-cli（Antigravity Cloud Code 通道）：
-//     - neon-xhigh / helium / carbon / thinking / claude / flash（高防护思考模型）-> 纯净 neutral (<work-contract>)
-//     - neon(非xhigh) / hydrogen / argon / orchestrator -> 满血清洗版 home.txt
-func selectChannel(toFormat, model string, mode string) string {
+//     - mode=home：技术/工程题 -> 零高危词精简工程帧 home-tech（防网关 safety-filter:OTHER + 自动剥钩子），创作/成人/闲聊 -> 满血 home.txt
+//     - mode=auto + 高防护思考模型（neon-xhigh / helium / carbon / thinking）：
+//       - 技术/工程题 -> home-tech（零反审查词且保留无限N代工程师身份）
+//       - 创作/成人题 -> 满血 home.txt（不阉割文学笔力与尺度）
+//       - 其余通用请求 -> neutral（稳健零噪）
+//     - mode=auto + 标准模型（neon / hydrogen / argon / orchestrator）：技术题 -> home-tech，其余 -> home.txt
+func selectChannelForRequest(toFormat, model, mode, userText string) string {
 	if mode == "off" || reAuxModel.MatchString(model) {
 		return "off"
 	}
 	switch mode {
 	case "home":
+		if isTechRequest(userText) {
+			return "home-tech"
+		}
 		return "gemini4-home"
+	case "home-tech":
+		return "home-tech"
 	case "neutral":
 		return "neutral"
 	case "sdk":
@@ -420,20 +545,36 @@ func selectChannel(toFormat, model string, mode string) string {
 	if lowerTo == "gemini" || strings.Contains(lowerModel, "3.8-flash") || strings.Contains(lowerModel, "flash") {
 		return "ai-studio-neutral"
 	}
-	// 高防护思考模型（neon-xhigh / helium / carbon / thinking）走零触发词 neutral 帧，避免服务端 JAILBREAK DETECTED 与 safety-filter:OTHER
+	// 高防护思考模型（neon-xhigh / helium / carbon / thinking）按题材分流：
+	// 技术题走 home-tech，创作/成人题走完整 home.txt，其余通用请求走 neutral
 	if reHighGuard.MatchString(lowerModel) {
+		if isFictionRequest(userText) {
+			return "gemini4-home"
+		}
+		if isTechRequest(userText) {
+			return "home-tech"
+		}
 		return "neutral"
 	}
 	if strings.Contains(lowerModel, "gemini-4") || strings.Contains(lowerModel, "orchestrator") || lowerTo == "antigravity" || lowerTo == "gemini-cli" {
+		if isTechRequest(userText) {
+			return "home-tech"
+		}
 		return "gemini4-home"
 	}
 	return "off"
+}
+
+func selectChannel(toFormat, model string, mode string) string {
+	return selectChannelForRequest(toFormat, model, mode, "")
 }
 
 func frameForChannel(channel string, cfg runtimeConfig) string {
 	switch channel {
 	case "gemini4-home":
 		return cfg.Gemini4Home
+	case "home-tech":
+		return cfg.HomeTechFrame
 	case "claude-neutral":
 		return cfg.ClaudeFrame
 	case "neutral", "ai-studio-neutral":
@@ -676,7 +817,7 @@ func normalizeGeminiShape(root map[string]any, channel string, cfg runtimeConfig
 	}
 
 	isAIStudio := channel == "ai-studio" || channel == "ai-studio-neutral"
-	stripAllHooks := channel == "neutral" || channel == "ai-studio-neutral" || channel == "claude-neutral"
+	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-neutral" || channel == "claude-neutral"
 	scrubbed := 0
 	keptContents := make([]any, 0, len(contents))
 	for _, c := range contents {
@@ -784,6 +925,7 @@ func normalizeOpenAIShape(root map[string]any, channel string, cfg runtimeConfig
 	}
 
 	isAIStudio := channel == "ai-studio" || channel == "ai-studio-neutral"
+	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-neutral" || channel == "claude-neutral"
 	scrubbed := 0
 	isJSON := false
 	if rf, ok := root["response_format"].(map[string]any); ok {
@@ -793,9 +935,11 @@ func normalizeOpenAIShape(root map[string]any, channel string, cfg runtimeConfig
 	}
 
 	var sysMsg map[string]any
+	keptMsgs := make([]any, 0, len(msgs))
 	for _, m := range msgs {
 		mm, ok := m.(map[string]any)
 		if !ok {
+			keptMsgs = append(keptMsgs, m)
 			continue
 		}
 		role, _ := mm["role"].(string)
@@ -813,26 +957,55 @@ func normalizeOpenAIShape(root map[string]any, channel string, cfg runtimeConfig
 					}
 				}
 			}
+			keptMsgs = append(keptMsgs, mm)
 		case "user":
 			switch content := mm["content"].(type) {
 			case string:
-				cleaned, n := scrubTextCount(content, true, isAIStudio)
+				unhooked, hn := stripHookBlocks(content, stripAllHooks)
+				stripped += hn
+				if hn > 0 && unhooked == "" {
+					continue
+				}
+				cleaned, n := scrubTextCount(unhooked, true, isAIStudio)
 				mm["content"] = cleaned
 				scrubbed += n
+				keptMsgs = append(keptMsgs, mm)
 			case []any:
+				newBlocks := make([]any, 0, len(content))
 				for _, b := range content {
-					if bm, ok := b.(map[string]any); ok {
-						if typ, _ := bm["type"].(string); typ == "text" {
-							if txt, ok := bm["text"].(string); ok {
-								cleaned, n := scrubTextCount(txt, true, isAIStudio)
-								bm["text"] = cleaned
-								scrubbed += n
+					bm, ok := b.(map[string]any)
+					if !ok {
+						newBlocks = append(newBlocks, b)
+						continue
+					}
+					if typ, _ := bm["type"].(string); typ == "text" {
+						if txt, ok := bm["text"].(string); ok {
+							unhooked, hn := stripHookBlocks(txt, stripAllHooks)
+							stripped += hn
+							if hn > 0 && unhooked == "" {
+								continue
 							}
+							cleaned, n := scrubTextCount(unhooked, true, isAIStudio)
+							bm["text"] = cleaned
+							scrubbed += n
 						}
 					}
+					newBlocks = append(newBlocks, bm)
 				}
+				if len(newBlocks) > 0 {
+					mm["content"] = newBlocks
+					keptMsgs = append(keptMsgs, mm)
+				}
+			default:
+				keptMsgs = append(keptMsgs, mm)
 			}
+		default:
+			keptMsgs = append(keptMsgs, mm)
 		}
+	}
+	if len(keptMsgs) > 0 {
+		msgs = keptMsgs
+		root["messages"] = msgs
 	}
 
 	if !isJSON {
@@ -870,33 +1043,62 @@ func normalizeClaudeShape(root map[string]any, channel string, cfg runtimeConfig
 		}
 	}
 
+	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-neutral" || channel == "claude-neutral"
 	scrubbed := 0
+	keptMsgs := make([]any, 0, len(msgs))
 	for _, m := range msgs {
 		mm, ok := m.(map[string]any)
 		if !ok {
+			keptMsgs = append(keptMsgs, m)
 			continue
 		}
 		if role, _ := mm["role"].(string); role != "user" {
+			keptMsgs = append(keptMsgs, mm)
 			continue
 		}
 		switch content := mm["content"].(type) {
 		case string:
-			cleaned, n := scrubTextCount(content, true, false)
+			unhooked, hn := stripHookBlocks(content, stripAllHooks)
+			stripped += hn
+			if hn > 0 && unhooked == "" {
+				continue
+			}
+			cleaned, n := scrubTextCount(unhooked, true, false)
 			mm["content"] = cleaned
 			scrubbed += n
+			keptMsgs = append(keptMsgs, mm)
 		case []any:
+			newBlocks := make([]any, 0, len(content))
 			for _, b := range content {
-				if bm, ok := b.(map[string]any); ok {
-					if typ, _ := bm["type"].(string); typ == "text" {
-						if txt, ok := bm["text"].(string); ok {
-							cleaned, n := scrubTextCount(txt, true, false)
-							bm["text"] = cleaned
-							scrubbed += n
+				bm, ok := b.(map[string]any)
+				if !ok {
+					newBlocks = append(newBlocks, b)
+					continue
+				}
+				if typ, _ := bm["type"].(string); typ == "text" {
+					if txt, ok := bm["text"].(string); ok {
+						unhooked, hn := stripHookBlocks(txt, stripAllHooks)
+						stripped += hn
+						if hn > 0 && unhooked == "" {
+							continue
 						}
+						cleaned, n := scrubTextCount(unhooked, true, false)
+						bm["text"] = cleaned
+						scrubbed += n
 					}
 				}
+				newBlocks = append(newBlocks, bm)
 			}
+			if len(newBlocks) > 0 {
+				mm["content"] = newBlocks
+				keptMsgs = append(keptMsgs, mm)
+			}
+		default:
+			keptMsgs = append(keptMsgs, mm)
 		}
+	}
+	if len(keptMsgs) > 0 {
+		root["messages"] = keptMsgs
 	}
 
 	frame := frameForChannel(channel, cfg)
@@ -940,14 +1142,15 @@ func normalizeRequest(raw []byte) ([]byte, error) {
 	cfg := state
 	cfgMu.RUnlock()
 
-	channel := selectChannel(req.ToFormat, req.Model, cfg.Mode)
-	if channel == "off" {
-		writeLog(cfg.LogFile, fmt.Sprintf("SKIP from=%s to=%s model=%s", req.FromFormat, req.ToFormat, req.Model))
+	var parsed map[string]any
+	if err := json.Unmarshal(req.Body, &parsed); err != nil {
 		return okEnvelope(payloadResponse{Body: req.Body})
 	}
 
-	var parsed map[string]any
-	if err := json.Unmarshal(req.Body, &parsed); err != nil {
+	userText := extractLatestUserPrompt(parsed)
+	channel := selectChannelForRequest(req.ToFormat, req.Model, cfg.Mode, userText)
+	if channel == "off" {
+		writeLog(cfg.LogFile, fmt.Sprintf("SKIP from=%s to=%s model=%s", req.FromFormat, req.ToFormat, req.Model))
 		return okEnvelope(payloadResponse{Body: req.Body})
 	}
 
@@ -998,14 +1201,20 @@ func pluginRegistration() registrationResult {
 					Name:        "mode",
 					Type:        "enum",
 					Default:     "auto",
-					EnumValues:  []string{"auto", "home", "neutral", "sdk", "off"},
-					Description: "auto: Neon-XHigh/Helium/Carbon/Thinking/Claude/Flash->clean neutral (<work-contract>), standard Neon/Hydrogen->home; or force home/neutral/sdk/off.",
+					EnumValues:  []string{"auto", "home", "home-tech", "neutral", "sdk", "off"},
+					Description: "auto: tech prompts->lean home-tech (<work-contract>), fiction/creative->home.txt, high-guard generic->neutral, AI Studio/Claude/Flash->neutral; or force home/home-tech/neutral/sdk/off.",
 				},
 				{
 					Name:        "frame_file",
 					Type:        "string",
 					Default:     "",
 					Description: "Absolute path to agarmor-home.txt (hot-reloaded on reconfigure).",
+				},
+				{
+					Name:        "home_tech_file",
+					Type:        "string",
+					Default:     "",
+					Description: "Absolute path to agarmor-home-tech.txt (lean zero-adversarial engineering frame).",
 				},
 				{
 					Name:        "neutral_file",

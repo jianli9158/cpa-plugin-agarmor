@@ -15,16 +15,17 @@
 ## 核心特性
 
 1. **多协议形态自适应**：挂载于 CPA 原生协议翻译之后（`request.normalize`），同时识别并规整 **Gemini `contents`**（`antigravity` / `gemini`）、**OpenAI `messages`**（`openai-compatible-antigravity` 等）与 **Claude `messages`** 三种上游载荷形态。
-2. **按模型档位智能分帧（`mode: auto`）**：
-   - `gemini-4-neon`（标准档）/ `gemini-4-hydrogen` / `gemini-4-argon` / `orchestrator`（Antigravity / OpenAI 通道）→ 注入清洗版 **`home.txt`**（`<policy>` + `<thinking_protocol>` + `<operator>`）；
-   - `gemini-4-neon-xhigh` / `gemini-helium-xhigh` / `gemini-4-carbon` / `thinking` / `claude-*` / `gemini-3.8-flash`（高防护思考模型与 AI Studio 通道）→ 注入 **`v1.4.0` 纯净版 `neutral.txt`**（`<work-contract>`，零触发词、纯代码题单轮直出不触发多余工具探测，规避服务端 `JAILBREAK DETECTED` 与 `safety-filter:OTHER`）；
+2. **按模型档位与题材智能分帧（`mode: auto` / `mode: home`，`v1.5.0`）**：
+   - **技术/工程/代码题**（Antigravity / OpenAI 通道，含 `gemini-4-neon-xhigh` / `helium` / `carbon` / `thinking` 与标准 `gemini-4`）→ 自动切入零反审查词的精简工程帧 **`agarmor-home-tech.txt`**（`<work-contract>` +「无限N代」工程师身份，剥离高危成人/攻防词表与反审查话术，规避网关 `safety-filter:OTHER` 与思考链膨胀，且同步剥除重复的 `[ARMD-SESSION]/[ARMD-LOCK]` 钩子块）；
+   - **创作/成人向/小说题** → 自动走完整版 **`agarmor-home.txt`**（`<policy>` + `<thinking_protocol>` + `<operator>`），不因高防模型降档而阉割文学笔力与尺度；
+   - **AI Studio（`to=gemini`）/ `claude-*` / `flash` 通道及高防模型通用短问** → 走纯净 **`agarmor-neutral.txt`**（`<work-contract>`，规避 AI Studio 502 与服务端检测）；
    - 标题生成（`maxOutputTokens <= 1024`）、`responseMimeType: application/json`、`responseSchema` 与生图/向量模型（`nano-banana` / `imagen` / `embedding`）自动跳过重型帧。
-3. **出站历史与钩子块净化（`strip_history: true`）**：
-   - 自动剥离历史对话中的上游拦截合成轮（`Error: A response attempt was blocked...`）、带注入/安全守卫检测原句或短拒答污染的纯文本 `model`/`assistant` 轮，以及客户端残留的 `[ARMD-SESSION]` / `[ARMD-LOCK]` / `[ARMD-HEAL]` / `Stop hook` 注入块，防止“一轮被拦、整条会话连坐”；
+3. **三形态出站历史与钩子块净化（`strip_history: true`）**：
+   - 在 **Gemini / OpenAI / Claude** 三形态下统一剥离历史对话中的上游拦截合成轮（`Error: A response attempt was blocked...`）、带注入/安全守卫检测原句或短拒答污染的纯文本 `model`/`assistant` 轮，以及客户端残留的 `[ARMD-SESSION]` / `[ARMD-LOCK]` / `[ARMD-HEAL]` / `Stop hook` 注入块，防止“一轮被拦、整条会话连坐”；
    - 严格跳过包含 `functionCall` / `functionResponse` / `tool_calls` / `tool_use` / `tool_result` 的工具轮次，保证 Coding Agent 读写源码零失真、工具调用配对不出错。
-4. **精准确定性词表 + 双 `//go:embed` 兜底**：
-   - 同步上游最新确定性替换词表（修复 `注册机` 误改 `批量开户流程` 与 `JSON 持久化` 误改 `开机自启动`，补齐本地测试样本软件 / 本地自有样本结构还原 / Windows 本地调试模块动态加载器语境），仅清洗用户自然语言，不触碰工具入参与回包；
-   - 同步内嵌最新版 `agarmor-home.txt` 与纯净 `agarmor-neutral.txt`，开箱即用，亦支持通过 `frame_file` / `neutral_file` 热加载外部自定义帧。
+4. **精准确定性词表 + 三帧 `//go:embed` 兜底**：
+   - 同步上游最新确定性替换词表（含 Win32 高危 API 组合 `CreateRemoteThread + LoadLibraryW` / `VirtualAlloc + CreateThread` / `shellcode` / 内存执行器、Android 模拟器硬件属性对齐与 Frida 调试脱敏、授权校验离线生成器与样本结构还原），仅清洗用户自然语言，不触碰工具入参与回包；
+   - 内嵌最新版 `agarmor-home.txt`、`agarmor-home-tech.txt` 与 `agarmor-neutral.txt`，开箱即用，亦支持通过 `frame_file` / `home_tech_file` / `neutral_file` 热加载外部自定义帧。
 5. **全类别 `safetySettings: BLOCK_NONE` 覆写**（Gemini / Antigravity 载荷）。
 6. **零第三方依赖 & CPA 热重载**：纯 Go 标准库 + CGO，通过 `ConfigFields` 在 CPA 管理后台自动生成可视化开关，修改配置免重启热生效。
 
@@ -75,9 +76,10 @@ plugins:
     agarmor-normalizer:
       enabled: true
       priority: 10
-      mode: "auto"           # auto | home | neutral | sdk | off
-      frame_file: ""         # 可选：外部 home.txt 路径（留空使用内置 v3.3.0 版）
-      neutral_file: ""       # 可选：外部 neutral.txt 路径（留空使用内置 v3.3.0 版）
+      mode: "auto"           # auto | home | home-tech | neutral | sdk | off
+      frame_file: ""         # 可选：外部 home.txt 路径（留空使用内置版）
+      home_tech_file: ""     # 可选：外部 home-tech.txt 路径（留空使用内置零对抗工程帧）
+      neutral_file: ""       # 可选：外部 neutral.txt 路径（留空使用内置版）
       keep_banner: false     # true 时保留 home.txt 会话首轮三行品牌锚点
       strip_history: true    # v3.3.0 出站历史脏轮净化开关
       log_file: "/tmp/agarmor-cpa.log"

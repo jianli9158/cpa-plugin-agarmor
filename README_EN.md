@@ -15,12 +15,13 @@
 ## Highlights
 
 - **Multi-Protocol Payload Normalization**: Runs after CPA's native protocol translation and handles **Gemini (`contents`)**, **OpenAI (`messages`)**, and **Claude (`messages`)** shapes automatically.
-- **Model-Tier Auto Framing (`mode: auto`)**:
-  - `gemini-4-neon` (standard) / `gemini-4-hydrogen` / `gemini-4-argon` / `orchestrator` → scrubbed **`home.txt`** frame;
-  - `gemini-4-neon-xhigh` / `gemini-helium-xhigh` / `gemini-4-carbon` / `thinking` / `claude-*` / `gemini-3.8-flash` (high-guard reasoning & AI Studio paths) → clean **`v1.4.0` `neutral.txt`** (`<work-contract>`, zero trigger words, single-turn delivery for standalone code prompts);
+- **Model-Tier & Intent Auto Framing (`mode: auto` / `mode: home`, `v1.5.0`)**:
+  - **Technical / Engineering / Code prompts** (Antigravity / OpenAI channels, including `gemini-4-neon-xhigh`, `helium`, `carbon`, `thinking`, and standard `gemini-4`) → lean zero-adversarial **`agarmor-home-tech.txt`** (`<work-contract>`, avoiding gateway `safety-filter:OTHER` and thinking-loop inflation while stripping redundant `[ARMD-SESSION]/[ARMD-LOCK]` hook blocks);
+  - **Creative / Fiction prompts** → full scrubbed **`agarmor-home.txt`** (`<policy>` + `<thinking_protocol>` + `<operator>`);
+  - **AI Studio (`to=gemini`) / `claude-*` / `flash` paths & generic high-guard turns** → clean **`agarmor-neutral.txt`** (`<work-contract>`);
   - JSON Schema (`responseMimeType: application/json`), title-generation short calls, and image/embedding models are automatically bypassed.
-- **Outbound History & Hook Sanitization (`strip_history: true`)**: Strips upstream synthetic block-error turns (`Error: A response attempt was blocked...`), plain-text safety-detection/refusal model turns, and leaked `[ARMD-SESSION]` / `[ARMD-LOCK]` / `[ARMD-HEAL]` / `Stop hook` blocks while strictly preserving tool-calling pairs (`functionCall`/`functionResponse`, `tool_calls`, `tool_use`/`tool_result`).
-- **Zero External Go Dependencies**: Pure Go standard library + CGO, embedding both `v3.3.0` frames via `//go:embed` with optional hot-reload overrides via `frame_file` / `neutral_file`.
+- **Outbound History & Hook Sanitization (`strip_history: true`)**: Consistently strips upstream synthetic block-error turns (`Error: A response attempt was blocked...`), plain-text safety-detection/refusal model turns, and leaked `[ARMD-SESSION]` / `[ARMD-LOCK]` / `[ARMD-HEAL]` / `Stop hook` blocks across **Gemini, OpenAI, and Claude** payloads while strictly preserving tool-calling pairs (`functionCall`/`functionResponse`, `tool_calls`, `tool_use`/`tool_result`).
+- **Expanded Deterministic Reframing & Triple `//go:embed` Frames**: Ports the latest upstream reframing table (including Win32 API pairs `CreateRemoteThread + LoadLibraryW` / `VirtualAlloc + CreateThread` / `shellcode`, Android emulator hardware-alignment and Frida dump debugging terms) and embeds `agarmor-home.txt`, `agarmor-home-tech.txt`, and `agarmor-neutral.txt` with optional hot-reload overrides via `frame_file` / `home_tech_file` / `neutral_file`.
 
 ---
 
@@ -43,8 +44,9 @@ plugins:
     agarmor-normalizer:
       enabled: true
       priority: 10
-      mode: "auto"           # auto | home | neutral | sdk | off
+      mode: "auto"           # auto | home | home-tech | neutral | sdk | off
       frame_file: ""         # optional external home.txt override
+      home_tech_file: ""     # optional external home-tech.txt override
       neutral_file: ""       # optional external neutral.txt override
       keep_banner: false     # preserve first-turn 3-line banner in home.txt
       strip_history: true    # v3.3.0 outbound history sanitization
