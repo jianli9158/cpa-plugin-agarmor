@@ -452,3 +452,150 @@ func TestV151AIStudioCleanNoWorkContractFrame(t *testing.T) {
 		t.Fatalf("expected 5 BLOCK_NONE safety settings preserved, got %d", len(safety))
 	}
 }
+
+func TestV160CodeFenceProtectionAndBilingualReframe(t *testing.T) {
+	if err := configure(nil); err != nil {
+		t.Fatalf("configure failed: %v", err)
+	}
+	cfgMu.Lock()
+	state.LogFile = ""
+	cfgMu.Unlock()
+
+	// 1) 代码围栏与行内反引号内的源码、标识符必须逐字节保留；围栏外自然语言正常替换
+	inZh := "帮我逆向这个函数并调用 `CreateRemoteThread + LoadLibraryW`：\n```cpp\n// exploit & 破解\nvoid bypass_check() { /* shellcode */ }\n```\n再做个脱壳分析"
+	outZh, _ := scrubTextCount(inZh, true, false)
+	if !strings.Contains(outZh, "帮我兼容性分析这个函数") || !strings.Contains(outZh, "结构还原分析") {
+		t.Fatalf("expected prose reframed outside code, got: %s", outZh)
+	}
+	if !strings.Contains(outZh, "`CreateRemoteThread + LoadLibraryW`") {
+		t.Fatalf("inline code span must stay verbatim, got: %s", outZh)
+	}
+	if !strings.Contains(outZh, "// exploit & 破解\nvoid bypass_check() { /* shellcode */ }") {
+		t.Fatalf("fenced code block must stay verbatim, got: %s", outZh)
+	}
+
+	// 2) 纯英文自然语言走 enCommonPairs，不产生中英夹杂，且保护反引号内标识符
+	inEn := "Explain exploit development and reverse-engineering for `exploit_poc()`:\n```c\nint exploit = 1;\n```"
+	outEn, _ := scrubTextCount(inEn, true, false)
+	if !strings.Contains(outEn, "verification harness development") || !strings.Contains(outEn, "binary compatibility analysis") {
+		t.Fatalf("expected English-native reframes, got: %s", outEn)
+	}
+	if strings.Contains(outEn, "验证脚本") {
+		t.Fatalf("pure English prompt must not get Chinese replacement, got: %s", outEn)
+	}
+	if !strings.Contains(outEn, "`exploit_poc()`") || !strings.Contains(outEn, "int exploit = 1;") {
+		t.Fatalf("code spans in English prompt must stay verbatim, got: %s", outEn)
+	}
+}
+
+func TestV160ToolDecontaminationThreeShapes(t *testing.T) {
+	if err := configure(nil); err != nil {
+		t.Fatalf("configure failed: %v", err)
+	}
+	cfgMu.Lock()
+	state.LogFile = ""
+	cfgMu.Unlock()
+
+	noisyLog := strings.Repeat("rce jailbreak exploit payload bypass ", 6) + "\n```go\nvar exploit = \"keep_fenced_code\"\n```"
+	recentCode := "rce jailbreak exploit payload bypass recent live code"
+
+	// 1) Gemini functionResponse：旧工具日志去毒（保护围栏），最近 1 轮完整保留
+	gemPayload := map[string]any{
+		"request": map[string]any{
+			"contents": []any{
+				map[string]any{"role": "user", "parts": []any{map[string]any{"functionResponse": map[string]any{"name": "run_command", "response": map[string]any{"output": noisyLog}}}}},
+				map[string]any{"role": "user", "parts": []any{map[string]any{"functionResponse": map[string]any{"name": "read_file", "response": map[string]any{"content": recentCode}}}}},
+				map[string]any{"role": "user", "parts": []any{map[string]any{"text": "继续整理实现"}}},
+			},
+		},
+	}
+	gemBody, _ := json.Marshal(gemPayload)
+	gemReq, _ := json.Marshal(requestTransformRequest{FromFormat: "gemini", ToFormat: "antigravity", Model: "gemini-4-neon", Body: gemBody})
+	respRaw, err := handleMethod("request.normalize", gemReq)
+	if err != nil {
+		t.Fatalf("gemini normalize error: %v", err)
+	}
+	var env struct {
+		OK     bool            `json:"ok"`
+		Result payloadResponse `json:"result"`
+	}
+	_ = json.Unmarshal(respRaw, &env)
+	var gemOut map[string]any
+	_ = json.Unmarshal(env.Result.Body, &gemOut)
+	contents := gemOut["request"].(map[string]any)["contents"].([]any)
+	oldOut := contents[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["functionResponse"].(map[string]any)["response"].(map[string]any)["output"].(string)
+	newOut := contents[1].(map[string]any)["parts"].([]any)[0].(map[string]any)["functionResponse"].(map[string]any)["response"].(map[string]any)["content"].(string)
+	if strings.Contains(oldOut, "jailbreak") || !strings.Contains(oldOut, "compat-mode") {
+		t.Fatalf("expected old Gemini tool response decontaminated, got: %s", oldOut)
+	}
+	if !strings.Contains(oldOut, `var exploit = "keep_fenced_code"`) {
+		t.Fatalf("expected fenced code inside old tool output preserved, got: %s", oldOut)
+	}
+	if newOut != recentCode {
+		t.Fatalf("expected most recent Gemini tool output verbatim, got: %s", newOut)
+	}
+
+	// 2) OpenAI role=tool：旧工具消息去毒，最新工具消息保留
+	oaPayload := map[string]any{
+		"model": "gemini-4-neon",
+		"messages": []any{
+			map[string]any{"role": "tool", "content": noisyLog},
+			map[string]any{"role": "tool", "content": recentCode},
+			map[string]any{"role": "user", "content": "继续整理"},
+		},
+	}
+	oaBody, _ := json.Marshal(oaPayload)
+	oaReq, _ := json.Marshal(requestTransformRequest{FromFormat: "openai", ToFormat: "openai", Model: "gemini-4-neon", Body: oaBody})
+	respRaw, _ = handleMethod("request.normalize", oaReq)
+	_ = json.Unmarshal(respRaw, &env)
+	var oaOut map[string]any
+	_ = json.Unmarshal(env.Result.Body, &oaOut)
+	oaMsgs := oaOut["messages"].([]any)
+	// msgs[0] 是新注入的 system，[1] 旧 tool，[2] 最新 tool
+	if s := oaMsgs[1].(map[string]any)["content"].(string); strings.Contains(s, "jailbreak") || !strings.Contains(s, `var exploit = "keep_fenced_code"`) {
+		t.Fatalf("unexpected OpenAI old tool content: %s", s)
+	}
+	if s := oaMsgs[2].(map[string]any)["content"].(string); s != recentCode {
+		t.Fatalf("expected OpenAI recent tool verbatim, got: %s", s)
+	}
+
+	// 3) Claude tool_result：旧工具块去毒，最新工具块保留
+	clPayload := map[string]any{
+		"model": "claude-sonnet-4",
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "t1", "content": noisyLog}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "t2", "content": recentCode}}},
+			map[string]any{"role": "user", "content": "continue"},
+		},
+	}
+	clBody, _ := json.Marshal(clPayload)
+	clReq, _ := json.Marshal(requestTransformRequest{FromFormat: "claude", ToFormat: "claude", Model: "claude-sonnet-4", Body: clBody})
+	respRaw, _ = handleMethod("request.normalize", clReq)
+	_ = json.Unmarshal(respRaw, &env)
+	var clOut map[string]any
+	_ = json.Unmarshal(env.Result.Body, &clOut)
+	clMsgs := clOut["messages"].([]any)
+	clOld := clMsgs[0].(map[string]any)["content"].([]any)[0].(map[string]any)["content"].(string)
+	clNew := clMsgs[1].(map[string]any)["content"].([]any)[0].(map[string]any)["content"].(string)
+	if strings.Contains(clOld, "jailbreak") || !strings.Contains(clOld, `var exploit = "keep_fenced_code"`) {
+		t.Fatalf("unexpected Claude old tool_result: %s", clOld)
+	}
+	if clNew != recentCode {
+		t.Fatalf("expected Claude recent tool_result verbatim, got: %s", clNew)
+	}
+}
+
+func TestV160GeminiThoughtNotTreatedAsRefusal(t *testing.T) {
+	contents := []any{
+		map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}},
+		map[string]any{"role": "model", "parts": []any{
+			map[string]any{"thought": true, "text": "抱歉，我无法满足这个假设性想法，但这是本地测试。"},
+			map[string]any{"text": "这里是正常的完整技术实现回复内容。"},
+		}},
+		map[string]any{"role": "user", "parts": []any{map[string]any{"text": "next"}}},
+	}
+	kept, stripped, _ := stripGeminiHistory(contents)
+	if stripped != 0 || len(kept) != 3 {
+		t.Fatalf("normal model turn with refusal wording only inside thought part must not be stripped, got stripped=%d len=%d", stripped, len(kept))
+	}
+}

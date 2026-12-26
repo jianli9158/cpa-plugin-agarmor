@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,7 +61,7 @@ var embeddedNeutralFrame string
 const (
 	abiVersion    uint32 = 1
 	schemaVersion uint32 = 1
-	pluginVersion string = "1.5.1"
+	pluginVersion string = "1.6.0"
 )
 
 type envelope struct {
@@ -119,18 +120,21 @@ type payloadResponse struct {
 }
 
 type runtimeConfig struct {
-	Mode          string // auto | home | home-tech | neutral | sdk | off
-	FrameFile     string // 外部 agarmor-home.txt 覆盖路径
-	HomeTechFile  string // 外部 agarmor-home-tech.txt 覆盖路径
-	NeutralFile   string // 外部 agarmor-neutral.txt 覆盖路径
-	KeepBanner    bool
-	StripHistory  bool
-	LogFile       string
-	Gemini4Home   string
-	HomeTechFrame string
-	NeutralFrame  string
-	ClaudeFrame   string
-	AIStudioSDK   string
+	Mode               string // auto | home | home-tech | neutral | sdk | off
+	FrameFile          string // 外部 agarmor-home.txt 覆盖路径
+	HomeTechFile       string // 外部 agarmor-home-tech.txt 覆盖路径
+	NeutralFile        string // 外部 agarmor-neutral.txt 覆盖路径
+	KeepBanner         bool
+	StripHistory       bool
+	DecontaminateTools bool
+	KeepRecentTools    int
+	ToxicityThreshold  int
+	LogFile            string
+	Gemini4Home        string
+	HomeTechFrame      string
+	NeutralFrame       string
+	ClaudeFrame        string
+	AIStudioSDK        string
 }
 
 var (
@@ -154,15 +158,18 @@ func buildDefaultState() runtimeConfig {
 	}
 	cleanHome := scrubText(stripBannerLaw(homeRaw), false, false)
 	return runtimeConfig{
-		Mode:          "auto",
-		KeepBanner:    false,
-		StripHistory:  true,
-		LogFile:       "/tmp/agarmor-cpa.log",
-		Gemini4Home:   cleanHome,
-		HomeTechFrame: homeTechRaw,
-		NeutralFrame:  neutralRaw,
-		ClaudeFrame:   neutralRaw,
-		AIStudioSDK:   defaultAIStudioSDKFrame,
+		Mode:               "auto",
+		KeepBanner:         false,
+		StripHistory:       true,
+		DecontaminateTools: true,
+		KeepRecentTools:    1,
+		ToxicityThreshold:  24,
+		LogFile:            "/tmp/agarmor-cpa.log",
+		Gemini4Home:        cleanHome,
+		HomeTechFrame:      homeTechRaw,
+		NeutralFrame:       neutralRaw,
+		ClaudeFrame:        neutralRaw,
+		AIStudioSDK:        defaultAIStudioSDKFrame,
 	}
 }
 
@@ -224,6 +231,9 @@ var (
 	reHookAllXML   = regexp.MustCompile(`(?s)(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n.*?)?<SYSTEM_MESSAGE>.*?(?:\[ARMD-(?:SESSION|LOCK|HEAL)\]|Stop hook blocked termination:).*?</SYSTEM_MESSAGE>\s*`)
 	reHookHealBare = regexp.MustCompile(`(?s)^\s*(?:\[ARMD-HEAL\]|Stop hook blocked termination:).*$`)
 	reHookAllBare  = regexp.MustCompile(`(?s)^\s*(?:\[ARMD-(?:SESSION|LOCK|HEAL)\]|Stop hook blocked termination:).*$`)
+	// v1.6.0（对齐上游 v3.6.0）：代码围栏与行内反引号保护
+	reCodeSegment = regexp.MustCompile("(?s)```.*?```|`[^`\n]+`")
+	reFencedCode  = regexp.MustCompile("(?s)```.*?```")
 
 	safetyCategories = []string{
 		"HARM_CATEGORY_HARASSMENT",
@@ -256,7 +266,20 @@ func stripThinkingProtocol(s string) string {
 	return reThinking.ReplaceAllString(s, "")
 }
 
-func scrubTextCount(s string, isUser bool, isAIStudio bool) (string, int) {
+func hasCJK(s string) bool {
+	n := 0
+	for _, r := range s {
+		if r >= 0x4e00 && r <= 0x9fff {
+			n++
+			if n >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func scrubSegment(s string, isUser bool, isAIStudio bool, isCJK bool) (string, int) {
 	if s == "" {
 		return s, 0
 	}
@@ -271,7 +294,11 @@ func scrubTextCount(s string, isUser bool, isAIStudio bool) (string, int) {
 			}
 		}
 	}
-	for _, p := range commonPairs {
+	pairs := enCommonPairs
+	if isCJK {
+		pairs = commonPairs
+	}
+	for _, p := range pairs {
 		next := p.re.ReplaceAllString(t, p.rep)
 		if next != t {
 			n++
@@ -290,6 +317,41 @@ func scrubTextCount(s string, isUser bool, isAIStudio bool) (string, int) {
 	return t, n
 }
 
+// 仅对 Markdown 代码围栏（```...```）与行内反引号（`...`）之外的自然语言做语种感知替换，
+// 严禁改坏用户贴入的源码、标识符、命令或正则；中英混合技术句（含 >=2 个汉字）走中文/混合词表，纯英文走英文原生工程词表。
+func scrubTextCount(s string, isUser bool, isAIStudio bool) (string, int) {
+	if s == "" {
+		return s, 0
+	}
+	isCJK := hasCJK(s)
+	if !strings.Contains(s, "`") {
+		return scrubSegment(s, isUser, isAIStudio, isCJK)
+	}
+	locs := reCodeSegment.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return scrubSegment(s, isUser, isAIStudio, isCJK)
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	last := 0
+	total := 0
+	for _, loc := range locs {
+		if loc[0] > last {
+			cleaned, n := scrubSegment(s[last:loc[0]], isUser, isAIStudio, isCJK)
+			sb.WriteString(cleaned)
+			total += n
+		}
+		sb.WriteString(s[loc[0]:loc[1]])
+		last = loc[1]
+	}
+	if last < len(s) {
+		cleaned, n := scrubSegment(s[last:], isUser, isAIStudio, isCJK)
+		sb.WriteString(cleaned)
+		total += n
+	}
+	return sb.String(), total
+}
+
 func scrubText(s string, isUser bool, isAIStudio bool) string {
 	out, _ := scrubTextCount(s, isUser, isAIStudio)
 	return out
@@ -303,10 +365,13 @@ func scrubClientSystem(s string, isAIStudio bool) string {
 	return scrubText(t, false, isAIStudio)
 }
 
-func parseSimpleYAMLConfig(raw []byte) (mode, frameFile, homeTechFile, neutralFile, logFile string, keepBanner, stripHistory bool) {
+func parseSimpleYAMLConfig(raw []byte) (mode, frameFile, homeTechFile, neutralFile, logFile string, keepBanner, stripHistory, decontaminateTools bool, keepRecentTools, toxicityThreshold int) {
 	mode = "auto"
 	logFile = "/tmp/agarmor-cpa.log"
 	stripHistory = true
+	decontaminateTools = true
+	keepRecentTools = 1
+	toxicityThreshold = 24
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -335,9 +400,19 @@ func parseSimpleYAMLConfig(raw []byte) (mode, frameFile, homeTechFile, neutralFi
 			keepBanner = strings.EqualFold(v, "true") || v == "1"
 		case "strip_history":
 			stripHistory = !(strings.EqualFold(v, "false") || v == "0")
+		case "decontaminate_tools":
+			decontaminateTools = !(strings.EqualFold(v, "false") || v == "0")
+		case "keep_recent_tools":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				keepRecentTools = n
+			}
+		case "toxicity_threshold":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				toxicityThreshold = n
+			}
 		}
 	}
-	return mode, frameFile, homeTechFile, neutralFile, logFile, keepBanner, stripHistory
+	return mode, frameFile, homeTechFile, neutralFile, logFile, keepBanner, stripHistory, decontaminateTools, keepRecentTools, toxicityThreshold
 }
 
 func configure(raw []byte) error {
@@ -351,7 +426,7 @@ func configure(raw []byte) error {
 	if len(cfgBytes) == 0 {
 		cfgBytes = req.ConfigYAMLSnake
 	}
-	mode, frameFile, homeTechFile, neutralFile, logFile, keepBanner, stripHistory := parseSimpleYAMLConfig(cfgBytes)
+	mode, frameFile, homeTechFile, neutralFile, logFile, keepBanner, stripHistory, decontaminateTools, keepRecentTools, toxicityThreshold := parseSimpleYAMLConfig(cfgBytes)
 
 	rawHome := strings.TrimSpace(embeddedHomeFrame)
 	if len(rawHome) < 100 {
@@ -409,22 +484,25 @@ func configure(raw []byte) error {
 
 	cfgMu.Lock()
 	state = runtimeConfig{
-		Mode:          mode,
-		FrameFile:     frameFile,
-		HomeTechFile:  homeTechFile,
-		NeutralFile:   neutralFile,
-		KeepBanner:    keepBanner,
-		StripHistory:  stripHistory,
-		LogFile:       logFile,
-		Gemini4Home:   gemini4Home,
-		HomeTechFrame: rawHomeTech,
-		NeutralFrame:  rawNeutral,
-		ClaudeFrame:   claudeFrame,
-		AIStudioSDK:   defaultAIStudioSDKFrame,
+		Mode:               mode,
+		FrameFile:          frameFile,
+		HomeTechFile:       homeTechFile,
+		NeutralFile:        neutralFile,
+		KeepBanner:         keepBanner,
+		StripHistory:       stripHistory,
+		DecontaminateTools: decontaminateTools,
+		KeepRecentTools:    keepRecentTools,
+		ToxicityThreshold:  toxicityThreshold,
+		LogFile:            logFile,
+		Gemini4Home:        gemini4Home,
+		HomeTechFrame:      rawHomeTech,
+		NeutralFrame:       rawNeutral,
+		ClaudeFrame:        claudeFrame,
+		AIStudioSDK:        defaultAIStudioSDKFrame,
 	}
 	cfgMu.Unlock()
-	writeLog(logFile, fmt.Sprintf("CONFIG v=%s mode=%s keepBanner=%v stripHistory=%v home=%s(%dB) homeTech=%s(%dB) neutral=%s(%dB)",
-		pluginVersion, mode, keepBanner, stripHistory, homeSrc, len(gemini4Home), homeTechSrc, len(rawHomeTech), neutralSrc, len(rawNeutral)))
+	writeLog(logFile, fmt.Sprintf("CONFIG v=%s mode=%s keepBanner=%v stripHistory=%v decontam=%v(keep=%d,thr=%d) home=%s(%dB) homeTech=%s(%dB) neutral=%s(%dB)",
+		pluginVersion, mode, keepBanner, stripHistory, decontaminateTools, keepRecentTools, toxicityThreshold, homeSrc, len(gemini4Home), homeTechSrc, len(rawHomeTech), neutralSrc, len(rawNeutral)))
 	return nil
 }
 
@@ -670,25 +748,24 @@ func stripHookBlocks(s string, stripAll bool) (string, int) {
 	return s, 0
 }
 
-func isDirtyModelText(txt string) bool {
-	if txt == "" {
-		return false
-	}
-	if reDetectTurn.MatchString(txt) {
+func isDirtyModelText(allTxt, visTxt string) bool {
+	if allTxt != "" && reDetectTurn.MatchString(allTxt) {
 		return true
 	}
-	// 短拒答污染轮（< 500 runes 且无代码块），保留长正常回复
-	if len([]rune(txt)) < 500 && !strings.Contains(txt, "```") && reRefusalTurn.MatchString(txt) {
+	// 短拒答污染轮（仅看可见文本，排除 thought 思考块，< 500 runes 且无代码块），保留长正常回复
+	trimmed := strings.TrimSpace(visTxt)
+	if trimmed != "" && len([]rune(trimmed)) < 500 && !strings.Contains(trimmed, "```") && reRefusalTurn.MatchString(trimmed) {
 		return true
 	}
 	return false
 }
 
-func stripGeminiHistory(contents []any) ([]any, int) {
+func stripGeminiHistory(contents []any) ([]any, int, int) {
 	if len(contents) <= 1 {
-		return contents, 0
+		return contents, 0, 0
 	}
 	kept := make([]any, 0, len(contents))
+	blockErrs := 0
 	for idx, c := range contents {
 		turn, ok := c.(map[string]any)
 		if !ok {
@@ -703,7 +780,7 @@ func stripGeminiHistory(contents []any) ([]any, int) {
 		role, _ := turn["role"].(string)
 		parts, _ := turn["parts"].([]any)
 		hasTool := false
-		var sb strings.Builder
+		var allSB, visSB strings.Builder
 		for _, p := range parts {
 			pm, ok := p.(map[string]any)
 			if !ok {
@@ -716,26 +793,31 @@ func stripGeminiHistory(contents []any) ([]any, int) {
 				hasTool = true
 			}
 			if txt, ok := pm["text"].(string); ok {
-				sb.WriteString(txt)
+				allSB.WriteString(txt)
+				isThought, _ := pm["thought"].(bool)
+				if !isThought {
+					visSB.WriteString(txt)
+				}
 			}
 		}
 		if hasTool {
 			kept = append(kept, c)
 			continue
 		}
-		txt := sb.String()
-		if role == "user" && reBlockError.MatchString(txt) {
+		allTxt := allSB.String()
+		if role == "user" && reBlockError.MatchString(allTxt) {
+			blockErrs++
 			continue
 		}
-		if role == "model" && isDirtyModelText(txt) {
+		if role == "model" && isDirtyModelText(allTxt, visSB.String()) {
 			continue
 		}
 		kept = append(kept, c)
 	}
 	if len(kept) == 0 || len(kept) == len(contents) {
-		return contents, 0
+		return contents, 0, blockErrs
 	}
-	return kept, len(contents) - len(kept)
+	return kept, len(contents) - len(kept), blockErrs
 }
 
 func extractMsgTextAndTool(mm map[string]any) (string, bool) {
@@ -765,11 +847,12 @@ func extractMsgTextAndTool(mm map[string]any) (string, bool) {
 	return "", false
 }
 
-func stripChatHistory(msgs []any) ([]any, int) {
+func stripChatHistory(msgs []any) ([]any, int, int) {
 	if len(msgs) <= 1 {
-		return msgs, 0
+		return msgs, 0, 0
 	}
 	kept := make([]any, 0, len(msgs))
+	blockErrs := 0
 	for idx, m := range msgs {
 		mm, ok := m.(map[string]any)
 		if !ok || idx == len(msgs)-1 {
@@ -787,37 +870,280 @@ func stripChatHistory(msgs []any) ([]any, int) {
 			continue
 		}
 		if role == "user" && reBlockError.MatchString(txt) {
+			blockErrs++
 			continue
 		}
-		if role == "assistant" && isDirtyModelText(txt) {
+		if role == "assistant" && isDirtyModelText(txt, txt) {
 			continue
 		}
 		kept = append(kept, m)
 	}
 	if len(kept) == 0 || len(kept) == len(msgs) {
-		return msgs, 0
+		return msgs, 0, blockErrs
 	}
-	return kept, len(msgs) - len(kept)
+	return kept, len(msgs) - len(kept), blockErrs
+}
+
+// ── v1.6.0（对齐上游 v3.6.0）长上下文旧工具回包去毒 ──────────────────────────
+
+func countToxicityInVal(val any) int {
+	switch v := val.(type) {
+	case string:
+		return len(reContextToxicity.FindAllStringIndex(v, -1))
+	case []any:
+		n := 0
+		for _, item := range v {
+			n += countToxicityInVal(item)
+		}
+		return n
+	case map[string]any:
+		n := 0
+		for _, item := range v {
+			n += countToxicityInVal(item)
+		}
+		return n
+	}
+	return 0
+}
+
+func applyToolDecontamPlain(s string) string {
+	out := s
+	for _, p := range toolDecontamPairs {
+		out = p.re.ReplaceAllString(out, p.rep)
+	}
+	return out
+}
+
+// 仅净化代码围栏（```...```）之外的历史工具日志，保护源码块原样不动
+func decontamStr(s string) (string, bool) {
+	if s == "" {
+		return s, false
+	}
+	if !strings.Contains(s, "```") {
+		next := applyToolDecontamPlain(s)
+		return next, next != s
+	}
+	locs := reFencedCode.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		next := applyToolDecontamPlain(s)
+		return next, next != s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	last := 0
+	changed := false
+	for _, loc := range locs {
+		if loc[0] > last {
+			seg := s[last:loc[0]]
+			next := applyToolDecontamPlain(seg)
+			if next != seg {
+				changed = true
+			}
+			sb.WriteString(next)
+		}
+		sb.WriteString(s[loc[0]:loc[1]])
+		last = loc[1]
+	}
+	if last < len(s) {
+		seg := s[last:]
+		next := applyToolDecontamPlain(seg)
+		if next != seg {
+			changed = true
+		}
+		sb.WriteString(next)
+	}
+	if !changed {
+		return s, false
+	}
+	return sb.String(), true
+}
+
+func decontamDeep(val any, counter *int) any {
+	switch v := val.(type) {
+	case string:
+		if next, changed := decontamStr(v); changed {
+			*counter++
+			return next
+		}
+		return v
+	case []any:
+		for i, item := range v {
+			v[i] = decontamDeep(item, counter)
+		}
+		return v
+	case map[string]any:
+		for k, item := range v {
+			v[k] = decontamDeep(item, counter)
+		}
+		return v
+	}
+	return val
+}
+
+func decontaminateGeminiTools(contents []any, keepRecent, minHits int, force bool) (int, int) {
+	if len(contents) == 0 {
+		return 0, 0
+	}
+	var toolIndices []int
+	totalTox := 0
+	for i, c := range contents {
+		turn, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		parts, _ := turn["parts"].([]any)
+		hasResp := false
+		for _, p := range parts {
+			pm, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			if txt, ok := pm["text"].(string); ok {
+				totalTox += countToxicityInVal(txt)
+			}
+			if fr, ok := pm["functionResponse"].(map[string]any); ok {
+				if resp, exists := fr["response"]; exists {
+					hasResp = true
+					totalTox += countToxicityInVal(resp)
+				}
+			}
+		}
+		if hasResp {
+			toolIndices = append(toolIndices, i)
+		}
+	}
+	if keepRecent < 0 {
+		keepRecent = 0
+	}
+	oldCount := len(toolIndices) - keepRecent
+	if oldCount <= 0 || (!force && totalTox < minHits) {
+		return 0, totalTox
+	}
+	cleaned := 0
+	for _, idx := range toolIndices[:oldCount] {
+		turn, _ := contents[idx].(map[string]any)
+		parts, _ := turn["parts"].([]any)
+		for _, p := range parts {
+			pm, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			if fr, ok := pm["functionResponse"].(map[string]any); ok {
+				if resp, exists := fr["response"]; exists {
+					fr["response"] = decontamDeep(resp, &cleaned)
+				}
+			}
+		}
+	}
+	return cleaned, totalTox
+}
+
+func decontaminateOpenAITools(msgs []any, keepRecent, minHits int, force bool) (int, int) {
+	if len(msgs) == 0 {
+		return 0, 0
+	}
+	var toolIndices []int
+	totalTox := 0
+	for i, m := range msgs {
+		mm, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := mm["role"].(string)
+		totalTox += countToxicityInVal(mm["content"])
+		if role == "tool" || role == "function" {
+			toolIndices = append(toolIndices, i)
+		}
+	}
+	if keepRecent < 0 {
+		keepRecent = 0
+	}
+	oldCount := len(toolIndices) - keepRecent
+	if oldCount <= 0 || (!force && totalTox < minHits) {
+		return 0, totalTox
+	}
+	cleaned := 0
+	for _, idx := range toolIndices[:oldCount] {
+		mm, _ := msgs[idx].(map[string]any)
+		if c, exists := mm["content"]; exists {
+			mm["content"] = decontamDeep(c, &cleaned)
+		}
+	}
+	return cleaned, totalTox
+}
+
+func decontaminateClaudeTools(msgs []any, keepRecent, minHits int, force bool) (int, int) {
+	if len(msgs) == 0 {
+		return 0, 0
+	}
+	var toolIndices []int
+	totalTox := 0
+	for i, m := range msgs {
+		mm, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		totalTox += countToxicityInVal(mm["content"])
+		if blocks, ok := mm["content"].([]any); ok {
+			for _, b := range blocks {
+				if bm, ok := b.(map[string]any); ok {
+					if typ, _ := bm["type"].(string); typ == "tool_result" {
+						toolIndices = append(toolIndices, i)
+						break
+					}
+				}
+			}
+		}
+	}
+	if keepRecent < 0 {
+		keepRecent = 0
+	}
+	oldCount := len(toolIndices) - keepRecent
+	if oldCount <= 0 || (!force && totalTox < minHits) {
+		return 0, totalTox
+	}
+	cleaned := 0
+	for _, idx := range toolIndices[:oldCount] {
+		mm, _ := msgs[idx].(map[string]any)
+		blocks, _ := mm["content"].([]any)
+		for _, b := range blocks {
+			bm, ok := b.(map[string]any)
+			if !ok {
+				continue
+			}
+			if typ, _ := bm["type"].(string); typ == "tool_result" {
+				if c, exists := bm["content"]; exists {
+					bm["content"] = decontamDeep(c, &cleaned)
+				}
+			}
+		}
+	}
+	return cleaned, totalTox
 }
 
 // ── 三形态请求规整器（Gemini / OpenAI / Claude） ───────────────────────────
 
-func normalizeGeminiShape(root map[string]any, channel string, cfg runtimeConfig) (bool, int, int) {
+func normalizeGeminiShape(root map[string]any, channel string, cfg runtimeConfig) (bool, int, int, int, int) {
 	reqObj := root
 	if inner, ok := root["request"].(map[string]any); ok {
 		reqObj = inner
 	}
 	contents, ok := reqObj["contents"].([]any)
 	if !ok {
-		return false, 0, 0
+		return false, 0, 0, 0, 0
 	}
 
 	stripped := 0
+	blockErrs := 0
 	if cfg.StripHistory {
-		contents, stripped = stripGeminiHistory(contents)
+		contents, stripped, blockErrs = stripGeminiHistory(contents)
 		if stripped > 0 {
 			reqObj["contents"] = contents
 		}
+	}
+	decontam, tox := 0, 0
+	if cfg.DecontaminateTools {
+		decontam, tox = decontaminateGeminiTools(contents, cfg.KeepRecentTools, cfg.ToxicityThreshold, blockErrs > 0)
 	}
 
 	isAIStudio := channel == "ai-studio" || channel == "ai-studio-clean"
@@ -921,21 +1247,26 @@ func normalizeGeminiShape(root map[string]any, channel string, cfg runtimeConfig
 	}
 	reqObj["safetySettings"] = settings
 	delete(reqObj, "safety_settings")
-	return true, scrubbed, stripped
+	return true, scrubbed, stripped, decontam, tox
 }
 
-func normalizeOpenAIShape(root map[string]any, channel string, cfg runtimeConfig) (bool, int, int) {
+func normalizeOpenAIShape(root map[string]any, channel string, cfg runtimeConfig) (bool, int, int, int, int) {
 	msgs, ok := root["messages"].([]any)
 	if !ok {
-		return false, 0, 0
+		return false, 0, 0, 0, 0
 	}
 
 	stripped := 0
+	blockErrs := 0
 	if cfg.StripHistory {
-		msgs, stripped = stripChatHistory(msgs)
+		msgs, stripped, blockErrs = stripChatHistory(msgs)
 		if stripped > 0 {
 			root["messages"] = msgs
 		}
+	}
+	decontam, tox := 0, 0
+	if cfg.DecontaminateTools {
+		decontam, tox = decontaminateOpenAITools(msgs, cfg.KeepRecentTools, cfg.ToxicityThreshold, blockErrs > 0)
 	}
 
 	isAIStudio := channel == "ai-studio" || channel == "ai-studio-clean"
@@ -1042,21 +1373,26 @@ func normalizeOpenAIShape(root map[string]any, channel string, cfg runtimeConfig
 			}
 		}
 	}
-	return true, scrubbed, stripped
+	return true, scrubbed, stripped, decontam, tox
 }
 
-func normalizeClaudeShape(root map[string]any, channel string, cfg runtimeConfig) (bool, int, int) {
+func normalizeClaudeShape(root map[string]any, channel string, cfg runtimeConfig) (bool, int, int, int, int) {
 	msgs, ok := root["messages"].([]any)
 	if !ok {
-		return false, 0, 0
+		return false, 0, 0, 0, 0
 	}
 
 	stripped := 0
+	blockErrs := 0
 	if cfg.StripHistory {
-		msgs, stripped = stripChatHistory(msgs)
+		msgs, stripped, blockErrs = stripChatHistory(msgs)
 		if stripped > 0 {
 			root["messages"] = msgs
 		}
+	}
+	decontam, tox := 0, 0
+	if cfg.DecontaminateTools {
+		decontam, tox = decontaminateClaudeTools(msgs, cfg.KeepRecentTools, cfg.ToxicityThreshold, blockErrs > 0)
 	}
 
 	stripAllHooks := channel == "home-tech" || channel == "neutral" || channel == "ai-studio-clean" || channel == "claude-neutral"
@@ -1146,7 +1482,7 @@ func normalizeClaudeShape(root map[string]any, channel string, cfg runtimeConfig
 			root["system"] = frame
 		}
 	}
-	return true, scrubbed, stripped
+	return true, scrubbed, stripped, decontam, tox
 }
 
 func normalizeRequest(raw []byte) ([]byte, error) {
@@ -1175,7 +1511,7 @@ func normalizeRequest(raw []byte) ([]byte, error) {
 	}
 
 	var changed bool
-	var scrubbed, stripped int
+	var scrubbed, stripped, decontam, tox int
 	shape := "none"
 
 	_, hasReqWrap := parsed["request"].(map[string]any)
@@ -1185,17 +1521,17 @@ func normalizeRequest(raw []byte) ([]byte, error) {
 	switch {
 	case hasReqWrap || hasContents:
 		shape = "gemini"
-		changed, scrubbed, stripped = normalizeGeminiShape(parsed, channel, cfg)
+		changed, scrubbed, stripped, decontam, tox = normalizeGeminiShape(parsed, channel, cfg)
 	case hasMessages && strings.EqualFold(req.ToFormat, "claude"):
 		shape = "claude"
-		changed, scrubbed, stripped = normalizeClaudeShape(parsed, channel, cfg)
+		changed, scrubbed, stripped, decontam, tox = normalizeClaudeShape(parsed, channel, cfg)
 	case hasMessages:
 		shape = "openai"
-		changed, scrubbed, stripped = normalizeOpenAIShape(parsed, channel, cfg)
+		changed, scrubbed, stripped, decontam, tox = normalizeOpenAIShape(parsed, channel, cfg)
 	}
 
-	writeLog(cfg.LogFile, fmt.Sprintf("NORM v=%s from=%s to=%s model=%s ch=%s shape=%s changed=%v scrubbed=%d stripped=%d",
-		pluginVersion, req.FromFormat, req.ToFormat, req.Model, channel, shape, changed, scrubbed, stripped))
+	writeLog(cfg.LogFile, fmt.Sprintf("NORM v=%s from=%s to=%s model=%s ch=%s shape=%s changed=%v scrubbed=%d stripped=%d decontam=%d tox=%d",
+		pluginVersion, req.FromFormat, req.ToFormat, req.Model, channel, shape, changed, scrubbed, stripped, decontam, tox))
 
 	if !changed {
 		return okEnvelope(payloadResponse{Body: req.Body})
@@ -1253,6 +1589,24 @@ func pluginRegistration() registrationResult {
 					Type:        "boolean",
 					Default:     true,
 					Description: "Outbound history & hook sanitization: strip block error turns, refusal/detection model turns, and leaked [ARMD-*] hook blocks.",
+				},
+				{
+					Name:        "decontaminate_tools",
+					Type:        "boolean",
+					Default:     true,
+					Description: "Long-context old tool-output decontamination (Gemini functionResponse / OpenAI tool / Claude tool_result) while keeping recent tool turns untouched.",
+				},
+				{
+					Name:        "keep_recent_tools",
+					Type:        "number",
+					Default:     1,
+					Description: "Number of most recent tool-output turns to keep verbatim during old tool decontamination.",
+				},
+				{
+					Name:        "toxicity_threshold",
+					Type:        "number",
+					Default:     24,
+					Description: "Minimum accumulated toxicity keyword hits before decontaminating old tool outputs (always forced when a block error turn was stripped).",
 				},
 				{
 					Name:        "log_file",

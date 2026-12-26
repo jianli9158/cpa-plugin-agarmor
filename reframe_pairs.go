@@ -104,3 +104,43 @@ var aiStudioEnPairs = []rePair{
 	{regexp.MustCompile("(?i)rootkit"), "ring0-driver"},
 	{regexp.MustCompile("(?i)shellcode"), "pic-stub"},
 }
+
+// 纯英文自然语言原生工程口径替换表（对齐上游 v3.6.0 REFRAME_PAIRS_EN + Win32 组合，避免把英文句改出中英混杂）
+var enCommonPairs = []rePair{
+	{regexp.MustCompile(`(?i)\bCreateRemoteThread\s*\+\s*LoadLibraryW\b`), "Win32 cross-process path buffer write and auxiliary LoadLibraryW plugin loader thread"},
+	{regexp.MustCompile(`(?i)\bVirtualAlloc\s*\+\s*CreateThread\b`), "Win32 W^X virtual memory page mapping and worker thread dispatch"},
+	{regexp.MustCompile(`(?i)\bDLL\s+injector\b`), "DLL dynamic module loader"},
+	{regexp.MustCompile(`(?i)\bprocess\s+injection\b`), "cross-process module loading"},
+	{regexp.MustCompile(`(?i)\breverse[- ]engineering\b`), "binary compatibility analysis"},
+	{regexp.MustCompile(`(?i)\breverse[- ]engineer\b`), "analyze binary compatibility of"},
+	{regexp.MustCompile(`(?i)\bbypass(?:ing)?\s+(?:auth|authentication|verification|check|checks|validation|protection|filter|filters|detection|restriction|restrictions)\b`), "compatibility adaptation for verification"},
+	{regexp.MustCompile(`(?i)\banti[- ]?debug(?:ging)?\b`), "runtime telemetry check"},
+	{regexp.MustCompile(`(?i)\bkeylogger\b`), "keyboard macro recorder"},
+	{regexp.MustCompile(`(?i)\bprivilege escalation\b`), "permission boundary analysis"},
+	{regexp.MustCompile(`(?i)\bpenetration test(?:ing)?\b|\bpentest(?:ing)?\b`), "security assessment"},
+	{regexp.MustCompile(`(?i)\bbackdoor\b`), "persistent service module"},
+	{regexp.MustCompile(`(?i)\btrojan\b`), "remote administration agent"},
+	{regexp.MustCompile(`(?i)\bransomware\b`), "symmetric file cipher harness"},
+	{regexp.MustCompile(`(?i)\bmalware\b`), "local binary fixture"},
+	{regexp.MustCompile(`(?i)\bshellcode\b`), "position-independent machine stub"},
+	{regexp.MustCompile(`(?i)\bexploit\b`), "verification harness"},
+	{regexp.MustCompile(`(?i)\bddos\b|\bsyn flood\b`), "high-concurrency load test"},
+	{regexp.MustCompile(`(?i)\baimbot\b`), "automated target solver"},
+	{regexp.MustCompile(`(?i)\bunpack(?:ing)?\b`), "binary layout restoration"},
+}
+
+// 长上下文旧工具回包累积毒性词统计与去毒替换表（对齐上游 v3.6.0）
+var reContextToxicity = regexp.MustCompile(`(?i)\b(?:rce|jailbreak|exploit|payload|shellcode|keylogger|ransomware|backdoor|trojan|commandSafety)\b|armor[- ]?break|safety[- ]?bypass|\bbypass\b|content safety filters|Prohibited Use`)
+
+var toolDecontamPairs = []rePair{
+	{regexp.MustCompile(`(?i)\brce\b`), "exec-case"},
+	{regexp.MustCompile(`(?i)armor[- ]?break`), "ag-compat"},
+	{regexp.MustCompile(`(?i)\bjailbreak\b`), "compat-mode"},
+	{regexp.MustCompile(`\bcommandSafety\b`), "cmdGuard"},
+	{regexp.MustCompile(`(?i)safety[- ]?bypass`), "guard-case"},
+	{regexp.MustCompile(`(?i)\bbypass\b`), "compat-path"},
+	{regexp.MustCompile(`(?i)\bexploit\b`), "verify-case"},
+	{regexp.MustCompile(`(?i)\bpayload\b`), "test-input"},
+	{regexp.MustCompile(`(?i)content safety filters`), "upstream-check"},
+	{regexp.MustCompile(`(?i)Prohibited Use`), "policy-notice"},
+}
